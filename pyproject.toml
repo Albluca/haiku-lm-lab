@@ -1,0 +1,63 @@
+[build-system]
+requires = ["setuptools>=68.0", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "haiku-lab"
+version = "0.1.0"
+description = "Strict 5-7-5 English Haiku SLM pretraining and multi-framework LLM fine-tuning & RL alignment lab."
+readme = "README.md"
+requires-python = ">=3.11"
+license = { text = "MIT" }
+authors = [{ name = "haiku-lm-lab contributors" }]
+
+# Core runtime dependencies kept intentionally lightweight so `syllables`,
+# `data`, `rewards`, and `eval` work on CPU without pulling GPU frameworks.
+dependencies = [
+    "cmudict>=1.0.32",
+    "numpy>=1.26.0",
+]
+
+[project.optional-dependencies]
+# Hugging Face datasets and custom BPE tokenizer support for notebooks/scripts.
+data = [
+    "datasets>=2.20.0",
+    "tokenizers>=0.19.0",
+    "huggingface_hub>=0.24.0",
+]
+# Native PyTorch SLM (Notebook 02) and local CPU verification.
+torch = [
+    "torch>=2.3.0",
+]
+# Backend-agnostic Keras 3 SLM (Notebook 01) and KerasHub LoRA (Notebook 03).
+keras = [
+    "keras>=3.8.0",
+]
+# Interactive Gradio demo UI (`app/demo.py`).
+app = [
+    "gradio>=4.44.0",
+]
+# Local development, linting, and unit testing.
+dev = [
+    "pytest>=8.0.0",
+    "ruff>=0.6.0",
+]
+
+[tool.setuptools]
+package-dir = { "" = "src" }
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+pythonpath = ["src", "."]
+testpaths = ["tests"]
+addopts = "-ra"
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "W", "B", "UP"]
+ignore = ["E501"]  # Docstrings/comments intentionally carry rich explanations.

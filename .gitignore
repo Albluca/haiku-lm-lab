@@ -1,0 +1,37 @@
+# Secrets & local environment files (NEVER commit real tokens)
+.env
+.env.local
+*.pem
+*.key
+
+# Python caches & build artifacts
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+build/
+dist/
+.venv/
+venv/
+
+# Jupyter & Colab checkpoints
+.ipynb_checkpoints/
+
+# Model weights, adapters, GGUF exports, and training runs
+outputs/
+checkpoints/
+wandb/
+*.pt
+*.pth
+*.bin
+*.safetensors
+*.keras
+*.h5
+*.gguf
+tokenizer.json
+
+# OS noise
+.DS_Store
+Thumbs.db
