@@ -72,6 +72,15 @@ flowchart LR
 > Default preset is `unsloth/gemma-3-4b-it-unsloth-bnb-4bit` (4-bit NF4 QLoRA + GRPO + `q4_k_m` GGUF).
 > Because Unsloth recommends *against* 4-bit QLoRA on dense Qwen 3.5 (`0.8B / 2B / 4B / 9B / 27B`), selecting `MODEL_PRESET="qwen3.5-4b-bf16"` or `"qwen3.5-9b-bf16"` automatically switches to **16-bit LoRA** on A100.
 
+### Hugging Face Token (`HF_TOKEN`) Setup
+
+`HF_TOKEN` is a **Hugging Face User Access Token** used to download gated Gemma 3 weights (required for Notebooks 03 & 04) and optionally push trained adapters or GGUF exports back to the Hub (`HF_PUSH = True`):
+
+1. Create a token at [huggingface.co/settings/tokens](https://huggingface.co/settings/tokens) (**Read** to download models, or **Write** if pushing artifacts).
+2. Accept Google's Gemma 3 license on Hugging Face (e.g., [`google/gemma-3-1b-it`](https://huggingface.co/google/gemma-3-1b-it) and [`google/gemma-3-4b-it`](https://huggingface.co/google/gemma-3-4b-it)).
+3. **In Google Colab:** open the **Secrets (key icon)** panel in the left sidebar, add a secret named `HF_TOKEN`, paste your token, and enable **Notebook access**. Notebooks read it automatically via `google.colab.userdata.get("HF_TOKEN")`.
+4. **Locally:** copy `.env.example` to `.env` (gitignored) and set `HF_TOKEN=...` there.
+
 ---
 
 ## Results Comparison Table (Template)
