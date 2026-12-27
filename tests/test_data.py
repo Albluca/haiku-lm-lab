@@ -48,7 +48,8 @@ def test_curate_handles_statworx_delimiters_noise_profanity_and_dedup():
     rec = records[0]
     assert rec.topic == "autumn rain"
     assert rec.is_strict_575 is True
-    assert format_pretrain_sample(rec).startswith("<|haiku|>\n")
+    assert format_pretrain_sample(rec).startswith("<|topic|> autumn rain\n<|haiku|>\n")
+    assert format_pretrain_sample(rec, include_topic=False).startswith("<|haiku|>\n")
     assert format_pretrain_sample(rec).endswith("\n<|end|>")
 
     sft = format_sft_pair(rec, seed=0)

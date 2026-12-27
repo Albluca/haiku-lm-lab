@@ -655,8 +655,51 @@ def load_hf_sft_dataset(
     max_train_examples: int | None = None,
     ratios: tuple[float, float, float] = (0.90, 0.05, 0.05),
     seed: int = 42,
+    cache_dir: str | Path | None = None,
+    force_rebuild: bool = False,
 ) -> tuple[list[dict[str, str]], list[dict[str, str]], CurationStats]:
-    """Load strictly verified 5-7-5 SFT prompt/completion pairs."""
+    """Load strictly verified 5-7-5 SFT prompt/completion pairs (optionally cached)."""
+    cache_path: Path | None = None
+    if cache_dir is not None:
+        key = _make_cache_key(
+            {
+                "dataset_name": dataset_name,
+                "max_rows": max_rows,
+                "ratios": list(ratios),
+                "seed": seed,
+            }
+        )
+        cache_root = Path(cache_dir)
+        cache_root.mkdir(parents=True, exist_ok=True)
+        tag = "smoke" if max_rows is not None else "full"
+        cache_path = cache_root / f"sft_{tag}_{key}.json.gz"
+
+        # If a smaller smoke request runs and the full cache already exists, reuse it.
+        if not cache_path.exists() and max_rows is not None and not force_rebuild:
+            full_key = _make_cache_key(
+                {
+                    "dataset_name": dataset_name,
+                    "max_rows": None,
+                    "ratios": list(ratios),
+                    "seed": seed,
+                }
+            )
+            full_path = cache_root / f"sft_full_{full_key}.json.gz"
+            if full_path.exists():
+                cache_path = full_path
+
+        if cache_path.exists() and not force_rebuild:
+            print(f"[cache] Loading curated SFT dataset from {cache_path}")
+            with gzip.open(cache_path, "rt", encoding="utf-8") as fh:
+                payload = json.load(fh)
+            train_pairs = list(payload["train"])
+            val_pairs = list(payload["val"])
+            stats = _stats_from_dict(payload["stats"])
+            if max_train_examples is not None:
+                train_pairs = train_pairs[:max_train_examples]
+            print(f"[SFT {dataset_name}] {stats.summary()} (cached)")
+            return train_pairs, val_pairs, stats
+
     ds = _open_hf_rows(dataset_name, streaming=(max_rows is not None))
     raw_iter: Iterable[dict[str, Any]] = (
         (row for _, row in zip(range(max_rows), ds, strict=False))
@@ -674,11 +717,15 @@ def load_hf_sft_dataset(
         raise RuntimeError(f"No strict 5-7-5 SFT records retained from {dataset_name}!")
 
     train_rec, val_rec, _ = split_records(records, ratios=ratios, seed=seed)
-    if max_train_examples is not None:
-        train_rec = train_rec[:max_train_examples]
-
-    train_pairs = [format_sft_pair(r, seed=seed + i) for i, r in enumerate(train_rec)]
+    all_train_pairs = [format_sft_pair(r, seed=seed + i) for i, r in enumerate(train_rec)]
     val_pairs = [format_sft_pair(r, seed=seed + i) for i, r in enumerate(val_rec)]
+
+    if cache_path is not None:
+        with gzip.open(cache_path, "wt", encoding="utf-8") as fh:
+            json.dump({"train": all_train_pairs, "val": val_pairs, "stats": asdict(stats)}, fh)
+        print(f"[cache] Saved curated SFT dataset -> {cache_path}")
+
+    train_pairs = all_train_pairs[:max_train_examples] if max_train_examples is not None else all_train_pairs
     return train_pairs, val_pairs, stats
 
 
@@ -705,6 +752,12 @@ def load_eval_prompts(
         if cache_path.exists() and not force_rebuild:
             print(f"[cache] Loading eval prompts from {cache_path}")
             return list(json.loads(cache_path.read_text(encoding="utf-8")))
+        if not force_rebuild:
+            for candidate in sorted(cache_root.glob("eval_prompts_*.json")):
+                prompts = list(json.loads(candidate.read_text(encoding="utf-8")))
+                if len(prompts) >= n:
+                    print(f"[cache] Loading {n} eval prompts (sliced from {len(prompts)}) via {candidate}")
+                    return prompts[:n]
 
     try:
         ds = _open_hf_rows(dataset_name, streaming=False)
@@ -848,6 +901,8 @@ def load_hf_dpo_dataset(
     verify_chosen_575: bool = True,
     max_examples: int | None = None,
     seed: int = 42,
+    cache_dir: str | Path | None = None,
+    force_rebuild: bool = False,
 ) -> tuple[list[dict[str, str]], dict[str, int]]:
     """Load & re-audit `davanstrien/haiku_dpo` pairs for optional DPO comparison.
 
@@ -856,6 +911,29 @@ def load_hf_dpo_dataset(
         Re-verifying `chosen` with our exact `validate_haiku` guarantees apples-
         to-apples alignment against the same oracle used by GRPO and `eval.py`.
     """
+    cache_path: Path | None = None
+    if cache_dir is not None:
+        key = _make_cache_key(
+            {
+                "dataset_name": dataset_name,
+                "min_score_gap": min_score_gap,
+                "verify_chosen_575": verify_chosen_575,
+                "seed": seed,
+            }
+        )
+        cache_root = Path(cache_dir)
+        cache_root.mkdir(parents=True, exist_ok=True)
+        cache_path = cache_root / f"dpo_{key}.json.gz"
+        if cache_path.exists() and not force_rebuild:
+            print(f"[cache] Loading audited DPO dataset from {cache_path}")
+            with gzip.open(cache_path, "rt", encoding="utf-8") as fh:
+                payload = json.load(fh)
+            pairs = list(payload["pairs"])
+            counts = dict(payload["counts"])
+            if max_examples is not None:
+                pairs = pairs[:max_examples]
+            return pairs, counts
+
     from datasets import load_dataset
 
     ds = load_dataset(dataset_name, split="train")
@@ -889,6 +967,10 @@ def load_hf_dpo_dataset(
 
     rng = random.Random(seed)
     rng.shuffle(pairs)
+    if cache_path is not None:
+        with gzip.open(cache_path, "wt", encoding="utf-8") as fh:
+            json.dump({"pairs": pairs, "counts": counts}, fh)
+        print(f"[cache] Saved audited DPO dataset -> {cache_path}")
     if max_examples is not None:
         pairs = pairs[:max_examples]
     return pairs, counts

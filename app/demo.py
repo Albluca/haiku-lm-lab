@@ -129,6 +129,7 @@ def _generate_mock(topic: str) -> str:
 def _generate_torch_slm(
     ckpt_path: str,
     tokenizer_path: str,
+    topic: str,
     temperature: float,
     seed: int,
 ) -> str:
@@ -136,7 +137,8 @@ def _generate_torch_slm(
     import torch
     from tokenizers import Tokenizer
 
-    from haiku_lab import BOS_HAIKU_TOKEN, EOS_HAIKU_TOKEN
+    from haiku_lab import BOS_HAIKU_TOKEN, EOS_HAIKU_TOKEN, TOPIC_TOKEN
+    from haiku_lab.data import format_topic_prompt
     from haiku_lab.models_torch import TorchSLMConfig, build_torch_slm, generate_cached
 
     key = f"{ckpt_path}::{tokenizer_path}"
@@ -151,8 +153,13 @@ def _generate_torch_slm(
         _TORCH_CACHE[key] = (model, tok, device)
 
     model, tok, device = _TORCH_CACHE[key]
+    prompt_text = (
+        format_topic_prompt(topic)
+        if tok.token_to_id(TOPIC_TOKEN) is not None and topic.strip()
+        else f"{BOS_HAIKU_TOKEN}\n"
+    )
     prompt_ids = torch.tensor(
-        [tok.encode(f"{BOS_HAIKU_TOKEN}\n").ids],
+        [tok.encode(prompt_text).ids],
         dtype=torch.long,
         device=device,
     )
@@ -223,7 +230,7 @@ def generate_haiku(
     elif backend == "torch_slm":
         if not model_path or not tokenizer_path:
             raise ValueError("Provide both checkpoint path (.pt) and tokenizer path (.json) for torch_slm.")
-        haiku_text = _generate_torch_slm(model_path, tokenizer_path, temperature, int(seed))
+        haiku_text = _generate_torch_slm(model_path, tokenizer_path, clean_topic, temperature, int(seed))
     elif backend == "hf":
         if not model_path:
             raise ValueError("Provide a Hugging Face repo ID or local path for the hf backend.")

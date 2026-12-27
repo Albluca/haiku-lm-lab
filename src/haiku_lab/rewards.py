@@ -160,7 +160,7 @@ def reward_format(completions: Sequence[Any], **kwargs: Any) -> list[float]:
             score -= 0.15
         if _CHATTER_RE.search(raw):
             score -= 0.25
-        if "<|haiku|>" in raw or "<|end|>" in raw:
+        if "<|haiku|>" in raw or "<|end|>" in raw or "<|topic|>" in raw:
             score -= 0.20
 
         lines = parse_haiku_lines(raw)
