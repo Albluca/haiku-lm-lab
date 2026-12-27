@@ -23,11 +23,15 @@ on plain Python dicts/iterables so unit tests stay fast, offline, and repeatable
 
 from __future__ import annotations
 
+import gzip
+import hashlib
+import json
 import logging
 import random
 import re
 from collections.abc import Iterable, Sequence
 from dataclasses import asdict, dataclass
+from pathlib import Path
 from typing import Any
 
 from .syllables import DEFAULT_TARGET, parse_haiku_lines, validate_haiku
@@ -403,6 +407,49 @@ def _open_hf_rows(dataset_name: str, *, streaming: bool) -> Iterable[dict[str, A
         return ds_dict
 
 
+def _make_cache_key(payload: dict[str, Any]) -> str:
+    """Create a short, stable hash key for a dataset configuration."""
+    raw = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    return hashlib.sha256(raw).hexdigest()[:12]
+
+
+def _record_to_dict(rec: HaikuRecord) -> dict[str, Any]:
+    return {
+        "lines": list(rec.lines),
+        "text": rec.text,
+        "topic": rec.topic,
+        "source": rec.source,
+        "syllables": list(rec.syllables),
+        "is_strict_575": rec.is_strict_575,
+        "oov_count": rec.oov_count,
+    }
+
+
+def _record_from_dict(d: dict[str, Any]) -> HaikuRecord:
+    return HaikuRecord(
+        lines=tuple(d["lines"]),  # type: ignore[arg-type]
+        text=d["text"],
+        topic=d.get("topic"),
+        source=d.get("source", "unknown"),
+        syllables=tuple(d.get("syllables", DEFAULT_TARGET)),  # type: ignore[arg-type]
+        is_strict_575=bool(d.get("is_strict_575", True)),
+        oov_count=int(d.get("oov_count", 0)),
+    )
+
+
+def _stats_from_dict(d: dict[str, Any]) -> CurationStats:
+    return CurationStats(
+        raw_count=int(d.get("raw_count", 0)),
+        dropped_empty_or_malformed=int(d.get("dropped_empty_or_malformed", 0)),
+        dropped_profanity=int(d.get("dropped_profanity", 0)),
+        dropped_noise=int(d.get("dropped_noise", 0)),
+        dropped_line_count=int(d.get("dropped_line_count", 0)),
+        dropped_non_575=int(d.get("dropped_non_575", 0)),
+        dropped_duplicate=int(d.get("dropped_duplicate", 0)),
+        retained_count=int(d.get("retained_count", 0)),
+    )
+
+
 def load_hf_pretrain_corpus(
     *,
     sources: Sequence[str] = ("statworx/haiku", "taucris/haiku_333K"),
@@ -410,6 +457,8 @@ def load_hf_pretrain_corpus(
     max_rows_per_source: int | None = None,
     ratios: tuple[float, float, float] = (0.90, 0.05, 0.05),
     seed: int = 42,
+    cache_dir: str | Path | None = None,
+    force_rebuild: bool = False,
 ) -> tuple[list[HaikuRecord], list[HaikuRecord], list[HaikuRecord], dict[str, CurationStats]]:
     """Load, clean, deduplicate, and split the HF pretraining corpus.
 
@@ -420,7 +469,38 @@ def load_hf_pretrain_corpus(
             vocabulary diversity from `haiku_333K`, or `True` for strict 5-7-5
             pretraining (recommended ablation!).
         max_rows_per_source: Cap rows per source (e.g. `1500` when `SMOKE_TEST=True`).
+        cache_dir: Optional persistent directory (e.g., Google Drive) where curated
+            splits are saved as gzipped JSON so future sessions skip downloading.
+        force_rebuild: If `True`, ignore any cached file and re-download/re-curate.
     """
+    cache_path: Path | None = None
+    if cache_dir is not None:
+        key = _make_cache_key(
+            {
+                "sources": list(sources),
+                "strict_575_only": strict_575_only,
+                "max_rows_per_source": max_rows_per_source,
+                "ratios": list(ratios),
+                "seed": seed,
+            }
+        )
+        cache_root = Path(cache_dir)
+        cache_root.mkdir(parents=True, exist_ok=True)
+        tag = "smoke" if max_rows_per_source is not None else "full"
+        cache_path = cache_root / f"pretrain_{tag}_{key}.json.gz"
+
+        if cache_path.exists() and not force_rebuild:
+            print(f"[cache] Loading curated pretraining corpus from {cache_path}")
+            with gzip.open(cache_path, "rt", encoding="utf-8") as fh:
+                payload = json.load(fh)
+            train = [_record_from_dict(r) for r in payload["train"]]
+            val = [_record_from_dict(r) for r in payload["val"]]
+            test = [_record_from_dict(r) for r in payload["test"]]
+            stats = {k: _stats_from_dict(v) for k, v in payload["stats"].items()}
+            for ds_name, st in stats.items():
+                print(f"[{ds_name}] {st.summary()} (cached)")
+            return train, val, test, stats
+
     seen_keys: set[str] = set()
     all_records: list[HaikuRecord] = []
     all_stats: dict[str, CurationStats] = {}
@@ -449,6 +529,18 @@ def load_hf_pretrain_corpus(
         raise RuntimeError(f"No valid haiku records retained from sources={sources}!")
 
     train, val, test = split_records(all_records, ratios=ratios, seed=seed)
+
+    if cache_path is not None:
+        payload = {
+            "train": [_record_to_dict(r) for r in train],
+            "val": [_record_to_dict(r) for r in val],
+            "test": [_record_to_dict(r) for r in test],
+            "stats": {k: asdict(v) for k, v in all_stats.items()},
+        }
+        with gzip.open(cache_path, "wt", encoding="utf-8") as fh:
+            json.dump(payload, fh)
+        print(f"[cache] Saved curated pretraining corpus -> {cache_path}")
+
     return train, val, test, all_stats
 
 
@@ -492,12 +584,24 @@ def load_eval_prompts(
     n: int = 200,
     seed: int = 42,
     allow_offline_fallback: bool = True,
+    cache_dir: str | Path | None = None,
+    force_rebuild: bool = False,
 ) -> list[str]:
     """Load a deterministic held-out slice of `n` haiku topic prompts.
 
     Uses the `instructions` column of `davanstrien/haiku_prompts` (4,303 rows).
     Deduplicates and strips stray surrounding quotes seen in several rows.
     """
+    cache_path: Path | None = None
+    if cache_dir is not None:
+        key = _make_cache_key({"dataset_name": dataset_name, "n": n, "seed": seed})
+        cache_root = Path(cache_dir)
+        cache_root.mkdir(parents=True, exist_ok=True)
+        cache_path = cache_root / f"eval_prompts_{n}_{key}.json"
+        if cache_path.exists() and not force_rebuild:
+            print(f"[cache] Loading eval prompts from {cache_path}")
+            return list(json.loads(cache_path.read_text(encoding="utf-8")))
+
     try:
         ds = _open_hf_rows(dataset_name, streaming=False)
         raw_prompts = []
@@ -512,7 +616,11 @@ def load_eval_prompts(
 
         rng = random.Random(seed)
         rng.shuffle(raw_prompts)
-        return raw_prompts[:n]
+        selected = raw_prompts[:n]
+        if cache_path is not None:
+            cache_path.write_text(json.dumps(selected, indent=2), encoding="utf-8")
+            print(f"[cache] Saved eval prompts -> {cache_path}")
+        return selected
     except Exception as exc:
         if not allow_offline_fallback:
             raise
