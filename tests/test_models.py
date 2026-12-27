@@ -93,8 +93,12 @@ def test_keras_slm_param_count_and_forward_parity():
     cfg = SLMConfig()
     model = build_keras_slm(cfg)
     n_keras = count_keras_params(model)
+    n_trainable = sum(int(np.prod(w.shape)) for w in model.trainable_weights)
     assert 5_000_000 <= n_keras <= 10_000_000
-    assert n_keras == 6_590_720
+    # Trainable params match PyTorch 1:1 (6,590,720); total also includes
+    # 8 * 2 * 64 * 32 = 32,768 non-trainable RoPE cos/sin buffer entries.
+    assert n_trainable == 6_590_720
+    assert n_keras == 6_623_488
 
     x = np.random.default_rng(42).integers(0, cfg.vocab_size, size=(2, 16), dtype=np.int32)
     logits = keras.ops.convert_to_numpy(model(x, training=False))

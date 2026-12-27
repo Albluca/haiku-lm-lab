@@ -22,7 +22,7 @@ dependencies = [
 # Hugging Face datasets and custom BPE tokenizer support for notebooks/scripts.
 data = [
     "datasets>=2.20.0",
-    "tokenizers>=0.19.0",
+    "tokenizers>=0.19.0,<1.0",
     "huggingface_hub>=0.24.0",
 ]
 # Native PyTorch SLM (Notebook 02) and local CPU verification.
