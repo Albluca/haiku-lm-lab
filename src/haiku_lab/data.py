@@ -637,6 +637,104 @@ def load_eval_prompts(
         return pool[:n]
 
 
+def load_cached_eval_prompts(
+    cache_dir: str | Path,
+    *,
+    dataset_name: str = "davanstrien/haiku_prompts",
+    n: int = 200,
+    seed: int = 42,
+) -> list[str]:
+    """Load cached held-out eval prompts created by `00_prepare_data.ipynb`.
+
+    If an exact `n`-prompt cache file does not exist (e.g., running a
+    `SMOKE_TEST` with `n=10` after NB00 cached `n=200`), slices the first `n`
+    prompts from a larger cached file for the same `(dataset_name, seed)`.
+    """
+    cache_root = Path(cache_dir)
+    key = _make_cache_key({"dataset_name": dataset_name, "n": n, "seed": seed})
+    exact_path = cache_root / f"eval_prompts_{n}_{key}.json"
+    if exact_path.exists():
+        print(f"[cache] Loaded {n} eval prompts from {exact_path}")
+        return list(json.loads(exact_path.read_text(encoding="utf-8")))
+
+    # Fallback: reuse any larger cached prompt set (e.g. 200) for smaller slices (e.g. 10).
+    for candidate in sorted(cache_root.glob("eval_prompts_*.json")):
+        prompts = list(json.loads(candidate.read_text(encoding="utf-8")))
+        if len(prompts) >= n:
+            print(f"[cache] Loaded {n} eval prompts (sliced from {len(prompts)}) via {candidate}")
+            return prompts[:n]
+
+    raise FileNotFoundError(
+        f"No cached eval prompts found in {cache_root}. "
+        "Please run notebooks/00_prepare_data.ipynb first."
+    )
+
+
+def load_cached_pretrain_corpus(
+    cache_dir: str | Path,
+    *,
+    sources: Sequence[str] = ("statworx/haiku", "taucris/haiku_333K"),
+    strict_575_only: bool = False,
+    max_rows_per_source: int | None = None,
+    ratios: tuple[float, float, float] = (0.90, 0.05, 0.05),
+    seed: int = 42,
+) -> tuple[list[HaikuRecord], list[HaikuRecord], list[HaikuRecord], dict[str, CurationStats]]:
+    """Load curated pretraining splits prepared by `00_prepare_data.ipynb`.
+
+    If running a `SMOKE_TEST` (`max_rows_per_source` is set) and only the full
+    cache exists, slices the cached full splits so you don't need to build two
+    separate caches.
+    """
+    cache_root = Path(cache_dir)
+    key = _make_cache_key(
+        {
+            "sources": list(sources),
+            "strict_575_only": strict_575_only,
+            "max_rows_per_source": max_rows_per_source,
+            "ratios": list(ratios),
+            "seed": seed,
+        }
+    )
+    tag = "smoke" if max_rows_per_source is not None else "full"
+    cache_path = cache_root / f"pretrain_{tag}_{key}.json.gz"
+
+    if not cache_path.exists() and max_rows_per_source is not None:
+        full_key = _make_cache_key(
+            {
+                "sources": list(sources),
+                "strict_575_only": strict_575_only,
+                "max_rows_per_source": None,
+                "ratios": list(ratios),
+                "seed": seed,
+            }
+        )
+        full_path = cache_root / f"pretrain_full_{full_key}.json.gz"
+        if full_path.exists():
+            cache_path = full_path
+
+    if not cache_path.exists():
+        raise FileNotFoundError(
+            f"Cached pretraining corpus not found: {cache_path}\n"
+            "Please run notebooks/00_prepare_data.ipynb first to prepare & cache the data."
+        )
+
+    print(f"[cache] Loading curated pretraining corpus from {cache_path}")
+    with gzip.open(cache_path, "rt", encoding="utf-8") as fh:
+        payload = json.load(fh)
+    train = [_record_from_dict(r) for r in payload["train"]]
+    val = [_record_from_dict(r) for r in payload["val"]]
+    test = [_record_from_dict(r) for r in payload["test"]]
+    stats = {k: _stats_from_dict(v) for k, v in payload["stats"].items()}
+    if max_rows_per_source is not None and cache_path.name.startswith("pretrain_full_"):
+        train = train[:max_rows_per_source]
+        val = val[: max(1, max_rows_per_source // 10)]
+        test = test[: max(1, max_rows_per_source // 10)]
+        print(f"[cache] Sliced full cache for SMOKE_TEST -> train={len(train)}, val={len(val)}, test={len(test)}")
+    for ds_name, st in stats.items():
+        print(f"[{ds_name}] {st.summary()} (cached)")
+    return train, val, test, stats
+
+
 def load_hf_dpo_dataset(
     dataset_name: str = "davanstrien/haiku_dpo",
     *,
