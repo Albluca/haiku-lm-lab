@@ -872,9 +872,16 @@ def load_cached_pretrain_corpus(
             cache_path = full_path
 
     if not cache_path.exists():
+        existing = sorted(p.name for p in cache_root.glob("pretrain_*.json.gz"))
+        hint = (
+            f"\nFound other cache file(s) in {cache_root}: {existing} "
+            "(likely an older v1 cache without v2-topics or a SMOKE_TEST cache)."
+            if existing
+            else ""
+        )
         raise FileNotFoundError(
-            f"Cached pretraining corpus not found: {cache_path}\n"
-            "Please run notebooks/00_prepare_data.ipynb first to prepare & cache the data."
+            f"Cached pretraining corpus not found: {cache_path}{hint}\n"
+            "Please run notebooks/00_prepare_data.ipynb (with SMOKE_TEST=False) first to prepare & cache the data."
         )
 
     print(f"[cache] Loading curated pretraining corpus from {cache_path}")
