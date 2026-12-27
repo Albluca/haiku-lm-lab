@@ -41,6 +41,7 @@ from .syllables import DEFAULT_TARGET, parse_haiku_lines, validate_haiku
 PAD_TOKEN = "<|pad|>"
 HAIKU_BOS = "<|haiku|>"
 HAIKU_EOS = "<|end|>"
+TOPIC_TOKEN = "<|topic|>"
 
 logger = logging.getLogger(__name__)
 
@@ -257,6 +258,94 @@ def extract_topic(row: dict[str, Any]) -> str | None:
     return None
 
 
+# Compact dependency-free English stopword list used to extract salient topic
+# keywords for haiku corpora that lack explicit topic metadata (e.g., `taucris/haiku_333K`)
+# and for distilling concise topics out of `davanstrien/haiku_prompts` instructions.
+_TOPIC_STOPWORDS: frozenset[str] = frozenset(
+    {
+        "the", "and", "for", "are", "but", "not", "you", "all", "can", "had",
+        "her", "was", "one", "our", "out", "has", "have", "had", "his", "how",
+        "its", "may", "new", "now", "old", "see", "two", "way", "who", "did",
+        "get", "got", "let", "put", "say", "she", "too", "use", "with", "from",
+        "that", "this", "they", "them", "then", "than", "when", "what", "will",
+        "into", "your", "more", "some", "such", "only", "over", "also", "back",
+        "been", "come", "could", "does", "down", "each", "even", "find", "from",
+        "give", "good", "here", "just", "keep", "know", "like", "long", "look",
+        "made", "make", "many", "most", "much", "must", "near", "need", "never",
+        "next", "once", "other", "part", "same", "should", "still", "take",
+        "tell", "their", "there", "these", "thing", "think", "those", "though",
+        "through", "under", "until", "upon", "very", "want", "well", "were",
+        "where", "which", "while", "would", "after", "again", "against", "about",
+        "above", "across", "along", "always", "among", "another", "around",
+        "because", "before", "behind", "below", "between", "both", "during",
+        "every", "myself", "yourself", "himself", "herself", "itself", "ours",
+        "shall", "cannot", "dont", "cant", "wont", "isnt", "arent", "wasnt",
+        "werent", "havent", "hasnt", "hadnt", "didnt", "doesnt", "wouldnt",
+        "couldnt", "shouldnt", "thats", "theres", "heres", "whats", "whos",
+        "write", "compose", "create", "craft", "generate", "poem", "haiku",
+        "about", "three", "line", "lines", "syllable", "syllables", "inspired",
+        "capturing", "describing", "focusing", "strict", "reply", "output",
+        "only", "please", "give", "using", "based", "theme", "topic",
+    }
+)
+_TOPIC_WORD_RE = re.compile(r"[A-Za-z]{3,}")
+
+
+def infer_topic_keywords(lines: Sequence[str], *, max_words: int = 2) -> str | None:
+    """Infer a concise 1–`max_words` lowercase topic phrase from a haiku's text.
+
+    Picks the longest distinct non-stopword content words (breaking ties by
+    first appearance) so vivid imagery words (e.g., `"windowpanes"`, `"blossoms"`)
+    are preferred over generic function words.
+    """
+    candidates: list[str] = []
+    seen: set[str] = set()
+    for line in lines:
+        for word in _TOPIC_WORD_RE.findall(line.lower()):
+            if word in _TOPIC_STOPWORDS or word in seen:
+                continue
+            seen.add(word)
+            candidates.append(word)
+    if not candidates:
+        return None
+    # Stable sort by descending word length keeps earlier words on ties.
+    ranked = sorted(candidates, key=len, reverse=True)[:max_words]
+    # Restore natural reading order as they appeared in the haiku.
+    chosen = [w for w in candidates if w in ranked]
+    return " ".join(chosen)
+
+
+def extract_prompt_topic(prompt_text: str, *, max_words: int = 3) -> str:
+    """Extract a concise topic string from an instruction prompt for the SLM.
+
+    Example:
+        `"Write a haiku about morning frost on pine needles."`
+        -> `"morning frost pine"`
+    """
+    lower = prompt_text.lower()
+    # Focus on the phrase after common lead-ins when present.
+    m = re.search(r"\b(?:about|on|of|for|inspired by|capturing|describing)\s+(.+)", lower)
+    clause = m.group(1) if m else lower
+    # Strip trailing instructions after the first sentence.
+    clause = re.split(r"[.;!?]", clause, maxsplit=1)[0]
+    words: list[str] = []
+    seen: set[str] = set()
+    for w in _TOPIC_WORD_RE.findall(clause):
+        if w in _TOPIC_STOPWORDS or w in seen:
+            continue
+        seen.add(w)
+        words.append(w)
+        if len(words) >= max_words:
+            break
+    return " ".join(words) if words else "nature"
+
+
+def format_topic_prompt(topic: str) -> str:
+    """Format a topic conditioning prefix ending at `<|haiku|>\\n` for inference."""
+    clean = " ".join(topic.strip().split())
+    return f"{TOPIC_TOKEN} {clean}\n{HAIKU_BOS}\n"
+
+
 def curate_haiku_records(
     raw_rows: Iterable[dict[str, Any]],
     *,
@@ -266,6 +355,7 @@ def curate_haiku_records(
     extra_profanity_terms: Sequence[str] | None = None,
     max_oov_words: int | None = None,
     allow_alt_pronunciations: bool = False,
+    infer_missing_topics: bool = True,
     seen_keys: set[str] | None = None,
 ) -> tuple[list[HaikuRecord], CurationStats]:
     """Clean, filter, audit for 5-7-5, and deduplicate raw haiku rows.
@@ -322,6 +412,9 @@ def curate_haiku_records(
         dedup.add(key)
 
         topic = extract_topic(row) if isinstance(row, dict) else None
+        if not topic and infer_missing_topics:
+            topic = infer_topic_keywords(check.lines)
+
         records.append(
             HaikuRecord(
                 lines=(check.lines[0], check.lines[1], check.lines[2]),
@@ -366,9 +459,19 @@ def split_records(
     return train, val, test
 
 
-def format_pretrain_sample(record: HaikuRecord) -> str:
-    """Format a haiku for scratch SLM pretraining (Notebooks 01–02)."""
-    return f"{HAIKU_BOS}\n{record.lines[0]}\n{record.lines[1]}\n{record.lines[2]}\n{HAIKU_EOS}"
+def format_pretrain_sample(record: HaikuRecord, *, include_topic: bool = True) -> str:
+    """Format a haiku for scratch SLM pretraining (Notebooks 01–02).
+
+    When `include_topic=True` and `record.topic` is present, prepends
+    `<|topic|> <topic>\\n` before `<|haiku|>\\n` so the SLM learns both
+    topic-conditioned generation and (via topic dropout) unconditional decoding.
+    """
+    body = f"{HAIKU_BOS}\n{record.lines[0]}\n{record.lines[1]}\n{record.lines[2]}\n{HAIKU_EOS}"
+    if include_topic and record.topic:
+        clean_topic = " ".join(record.topic.strip().split())
+        if clean_topic:
+            return f"{TOPIC_TOKEN} {clean_topic}\n{body}"
+    return body
 
 
 def format_sft_pair(record: HaikuRecord, *, seed: int | None = None) -> dict[str, str]:
@@ -479,6 +582,7 @@ def load_hf_pretrain_corpus(
             {
                 "sources": list(sources),
                 "strict_575_only": strict_575_only,
+            "format_version": "v2-topics",
                 "max_rows_per_source": max_rows_per_source,
                 "ratios": list(ratios),
                 "seed": seed,
@@ -690,6 +794,7 @@ def load_cached_pretrain_corpus(
         {
             "sources": list(sources),
             "strict_575_only": strict_575_only,
+            "format_version": "v2-topics",
             "max_rows_per_source": max_rows_per_source,
             "ratios": list(ratios),
             "seed": seed,
@@ -703,6 +808,7 @@ def load_cached_pretrain_corpus(
             {
                 "sources": list(sources),
                 "strict_575_only": strict_575_only,
+            "format_version": "v2-topics",
                 "max_rows_per_source": None,
                 "ratios": list(ratios),
                 "seed": seed,

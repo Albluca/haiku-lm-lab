@@ -28,7 +28,8 @@ PAD_TOKEN = "<|pad|>"
 BOS_HAIKU_TOKEN = "<|haiku|>"
 EOS_HAIKU_TOKEN = "<|end|>"
 UNK_TOKEN = "<|unk|>"
-SPECIAL_TOKENS = (PAD_TOKEN, BOS_HAIKU_TOKEN, EOS_HAIKU_TOKEN, UNK_TOKEN)
+TOPIC_TOKEN = "<|topic|>"
+SPECIAL_TOKENS = (PAD_TOKEN, BOS_HAIKU_TOKEN, EOS_HAIKU_TOKEN, UNK_TOKEN, TOPIC_TOKEN)
 
 __all__ = [
     "DEFAULT_TARGET",
@@ -36,6 +37,7 @@ __all__ = [
     "BOS_HAIKU_TOKEN",
     "EOS_HAIKU_TOKEN",
     "UNK_TOKEN",
+    "TOPIC_TOKEN",
     "SPECIAL_TOKENS",
     "HaikuCheck",
     "count_word_syllables",

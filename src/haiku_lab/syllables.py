@@ -36,7 +36,7 @@ from functools import lru_cache
 DEFAULT_TARGET: tuple[int, int, int] = (5, 7, 5)
 
 # Special tokens stripped before parsing model output into haiku lines.
-_SPECIAL_TOKEN_RE = re.compile(r"<\|(?:haiku|end|pad|unk|endoftext)\|>", re.IGNORECASE)
+_SPECIAL_TOKEN_RE = re.compile(r"<\|(?:haiku|end|pad|unk|topic|endoftext)\|>", re.IGNORECASE)
 
 # Matches markdown fenced code blocks such as ```haiku\n...\n``` or ```\n...\n```.
 _CODE_FENCE_RE = re.compile(r"```[a-zA-Z0-9_-]*\s*|\s*```")
