@@ -13,10 +13,13 @@ haiku-lm-lab/
 ├── pyproject.toml                  # Package config (src/ layout), optional extras
 ├── .gitignore                      # Excludes secrets, checkpoints, caches, artifacts
 ├── .env.example                    # Placeholder secret names only (never real keys)
+├── docs/
+│   └── themes_taxonomy.md          # Full 100-theme ontology & per-theme rationales
 ├── src/haiku_lab/                  # Reusable, unit-testable Python library
 │   ├── __init__.py                 # Public package exports
 │   ├── syllables.py                # Deterministic syllable counter & 5-7-5 parser
-│   ├── data.py                     # Loaders, profanity/noise filters, dedup, splits
+│   ├── themes.py                   # 100-theme taxonomy, bge-base tagger & topic scorer
+│   ├── data.py                     # Loaders, profanity/noise filters, dedup, multi-view
 │   ├── rewards.py                  # Verifiable RL reward functions for TRL GRPO
 │   ├── eval.py                     # Unified evaluation harness & telemetry
 │   ├── models_keras.py             # ~6.59M Dense Transformer SLM in Keras 3 (JAX/Torch)
@@ -37,6 +40,7 @@ haiku-lm-lab/
 │   └── validate_notebooks.py       # nbformat JSON, AST syntax, guardrail, secret scan
 └── tests/                          # CPU-only pytest suite (no GPU required)
     ├── test_syllables.py
+    ├── test_themes.py
     ├── test_data.py
     ├── test_rewards.py
     ├── test_eval.py

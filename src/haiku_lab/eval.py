@@ -30,6 +30,7 @@ from pathlib import Path
 from typing import Any
 
 from .syllables import DEFAULT_TARGET, validate_haiku
+from .themes import score_topic_adherence
 
 _WORD_RE = re.compile(r"[a-z']+")
 _CHAR_RUN_RE = re.compile(r"(.)\1{5,}")
@@ -86,7 +87,7 @@ class Telemetry:
 
 @dataclass
 class EvalReport:
-    """JSON-serializable evaluation summary shared across all 4 notebooks."""
+    """JSON-serializable evaluation summary shared across all notebooks."""
 
     model_name: str
     num_prompts: int
@@ -103,6 +104,8 @@ class EvalReport:
     degeneration_rate: float
     forgetting_acc: float | None = None
     forgetting_details: dict[str, bool] = field(default_factory=dict)
+    topic_adherence: float | None = None
+    topic_adherence_method: str | None = None
     telemetry: Telemetry = field(default_factory=Telemetry)
     sample_outputs: list[dict[str, Any]] = field(default_factory=list)
 
@@ -114,12 +117,18 @@ class EvalReport:
         forget = f"{self.forgetting_acc * 100:.0f}%" if self.forgetting_acc is not None else "n/a"
         mae = f"{self.mae_overall:.2f}" if self.mae_overall is not None else "n/a"
         vram = f"{self.telemetry.peak_vram_mb:.0f} MB" if self.telemetry.peak_vram_mb is not None else "n/a"
+        topic_line = (
+            f"  Topic adherence        : {self.topic_adherence:.3f} ({self.topic_adherence_method or 'auto'})\n"
+            if self.topic_adherence is not None
+            else ""
+        )
         return (
             f"=== {self.model_name} (n={self.num_prompts}) ===\n"
             f"  Strict 5-7-5 pass rate : {self.strict_575_rate * 100:.1f}%\n"
             f"  3-line accuracy        : {self.line_count_acc * 100:.1f}%\n"
             f"  Syllable MAE (3-line)  : {mae} (L1={self.mae_line1}, L2={self.mae_line2}, L3={self.mae_line3})\n"
             f"  Syllable MAE (all)     : {self.mae_all_samples:.2f}\n"
+            f"{topic_line}"
             f"  Repeated-line rate     : {self.repeated_line_rate * 100:.1f}%\n"
             f"  Distinct-1 / -2        : {self.avg_distinct_1:.3f} / {self.avg_distinct_2:.3f}\n"
             f"  Degeneration rate      : {self.degeneration_rate * 100:.1f}%\n"
@@ -224,8 +233,9 @@ def evaluate_generations(
     forgetting_results: tuple[float, dict[str, bool]] | None = None,
     telemetry: Telemetry | None = None,
     num_samples_to_keep: int = 5,
+    topic_adherence_mode: str = "auto",
 ) -> EvalReport:
-    """Compute the full suite of haiku quality and diversity metrics.
+    """Compute the full suite of haiku quality, topicality, and diversity metrics.
 
     Note why we report **both** `mae_overall` and `mae_all_samples`:
         `mae_overall` isolates *syllable counting error* on outputs that already
@@ -239,6 +249,17 @@ def evaluate_generations(
     n = len(generations)
     if n == 0:
         raise ValueError("Cannot evaluate an empty list of generations.")
+
+    topic_scores: list[float] | None = None
+    topic_method: str | None = None
+    topic_mean: float | None = None
+    if topic_adherence_mode != "none":
+        topic_scores, topic_method = score_topic_adherence(
+            prompts,
+            generations,
+            mode=topic_adherence_mode,
+        )
+        topic_mean = round(sum(topic_scores) / n, 4)
 
     strict_pass = 0
     line_ok = 0
@@ -280,14 +301,15 @@ def evaluate_generations(
             degen += 1
 
         if i < num_samples_to_keep:
-            samples.append(
-                {
-                    "prompt": prompt,
-                    "output": gen,
-                    "counts": list(check.line_counts),
-                    "pass_575": check.is_strict_575,
-                }
-            )
+            sample_entry: dict[str, Any] = {
+                "prompt": prompt,
+                "output": gen,
+                "counts": list(check.line_counts),
+                "pass_575": check.is_strict_575,
+            }
+            if topic_scores is not None:
+                sample_entry["topic_score"] = round(topic_scores[i], 4)
+            samples.append(sample_entry)
 
     def _mean_or_none(xs: list[int]) -> float | None:
         return round(sum(xs) / len(xs), 3) if xs else None
@@ -317,6 +339,8 @@ def evaluate_generations(
         degeneration_rate=round(degen / n, 4),
         forgetting_acc=f_acc,
         forgetting_details=f_det,
+        topic_adherence=topic_mean,
+        topic_adherence_method=topic_method,
         telemetry=telemetry if telemetry is not None else Telemetry(),
         sample_outputs=samples,
     )
@@ -331,7 +355,7 @@ def save_report_json(report: EvalReport, path: str | Path) -> Path:
 
 
 def load_report_json(path: str | Path) -> EvalReport:
-    """Reload a saved `EvalReport` JSON file."""
+    """Reload a saved `EvalReport` JSON file (backward compatible with legacy JSON)."""
     data = json.loads(Path(path).read_text(encoding="utf-8"))
     tel = Telemetry(**data.pop("telemetry", {}))
     return EvalReport(telemetry=tel, **data)
@@ -345,6 +369,7 @@ def compare_reports(reports: Sequence[EvalReport]) -> str:
         "3-Line Acc ↑",
         "MAE (3-line) ↓",
         "MAE (all) ↓",
+        "Topic ↑",
         "Rep Line ↓",
         "Forgetting ↑",
         "Tok/s ↑",
@@ -356,6 +381,7 @@ def compare_reports(reports: Sequence[EvalReport]) -> str:
     ]
     for r in reports:
         mae3 = f"{r.mae_overall:.2f}" if r.mae_overall is not None else "—"
+        topic = f"{r.topic_adherence:.3f}" if r.topic_adherence is not None else "—"
         f_acc = f"{r.forgetting_acc * 100:.0f}%" if r.forgetting_acc is not None else "—"
         tps = f"{r.telemetry.tokens_per_sec:.1f}" if r.telemetry.tokens_per_sec > 0 else "—"
         vram = f"{r.telemetry.peak_vram_mb:.0f} MB" if r.telemetry.peak_vram_mb is not None else "—"
@@ -365,6 +391,7 @@ def compare_reports(reports: Sequence[EvalReport]) -> str:
             f"{r.line_count_acc * 100:.1f}%",
             mae3,
             f"{r.mae_all_samples:.2f}",
+            topic,
             f"{r.repeated_line_rate * 100:.1f}%",
             f_acc,
             tps,

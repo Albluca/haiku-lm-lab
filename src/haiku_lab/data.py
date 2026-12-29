@@ -35,6 +35,13 @@ from pathlib import Path
 from typing import Any
 
 from .syllables import DEFAULT_TARGET, parse_haiku_lines, validate_haiku
+from .themes import (
+    DEFAULT_EMBEDDING_MODEL,
+    compute_corpus_idf,
+    extract_idf_keywords,
+    render_taxonomy_markdown,
+    tag_haikus,
+)
 
 # Re-use canonical delimiter tokens defined in package root (duplicated locally
 # as literals only if imported standalone to avoid circular imports).
@@ -104,11 +111,14 @@ class HaikuRecord:
 
     lines: tuple[str, str, str]
     text: str                    # newline-joined 3-line haiku
-    topic: str | None = None     # optional topic/keywords (e.g., from statworx/haiku)
+    topic: str | None = None     # primary topic (first semantic theme or keyword fallback)
     source: str = "unknown"      # originating dataset identifier
     syllables: tuple[int, int, int] = DEFAULT_TARGET
     is_strict_575: bool = True
     oov_count: int = 0
+    themes: tuple[str, ...] = ()         # 1-3 semantic themes from the 100-theme taxonomy
+    theme_scores: tuple[float, ...] = () # cosine/lexical confidence per theme
+    keywords: tuple[str, ...] = ()       # concrete imagery cues (statworx + corpus-IDF)
 
 
 @dataclass
@@ -474,22 +484,174 @@ def format_pretrain_sample(record: HaikuRecord, *, include_topic: bool = True) -
     return body
 
 
+def enrich_splits_with_themes(
+    train: Sequence[HaikuRecord],
+    val: Sequence[HaikuRecord],
+    test: Sequence[HaikuRecord] = (),
+    *,
+    theme_tagger: str = "auto",
+    embedding_model: str = DEFAULT_EMBEDDING_MODEL,
+    batch_size: int = 256,
+    max_themes: int = 3,
+    show_progress_bar: bool = False,
+) -> str:
+    """Assign 1-3 semantic themes and corpus-IDF keywords strictly post-split.
+
+    Zero-leakage guarantee:
+        Corpus IDF weights are fit **strictly on `train`** before extracting
+        keywords for `train`, `val`, and `test`. Semantic theme tagging is
+        per-haiku independent (comparing each haiku against the 100 fixed
+        theme anchors), so batching across splits introduces zero leakage.
+    """
+    idf_map = compute_corpus_idf([r.text for r in train])
+    all_recs = [*train, *val, *test]
+    if not all_recs:
+        return "lexical"
+
+    themes_list, scores_list, method_used = tag_haikus(
+        [r.text for r in all_recs],
+        mode=theme_tagger,
+        model_name=embedding_model,
+        batch_size=batch_size,
+        max_themes=max_themes,
+        show_progress_bar=show_progress_bar,
+    )
+
+    for rec, themes, scores in zip(all_recs, themes_list, scores_list, strict=True):
+        orig_topic = " ".join(rec.topic.strip().split()) if rec.topic else None
+        idf_kws = extract_idf_keywords(rec.lines, idf_map, max_words=2)
+        kw_list: list[str] = []
+        seen_kw: set[str] = set()
+        # Preserve original metadata phrase (e.g. statworx keywords) first when present.
+        for cand in ([orig_topic] if orig_topic else []) + list(idf_kws):
+            norm = cand.lower().strip()
+            if norm and norm not in seen_kw:
+                seen_kw.add(norm)
+                kw_list.append(cand.strip())
+            if len(kw_list) >= 3:
+                break
+
+        rec.themes = themes
+        rec.theme_scores = scores
+        rec.keywords = tuple(kw_list)
+        if themes:
+            rec.topic = themes[0]
+        elif kw_list:
+            rec.topic = kw_list[0]
+
+    return method_used
+
+
+def format_multiview_sample(
+    record: HaikuRecord,
+    rng: random.Random,
+    *,
+    single_theme_prob: float = 0.45,
+    pair_theme_prob: float = 0.25,
+    keyword_prob: float = 0.15,
+    dropout_prob: float = 0.15,
+) -> str:
+    """Format one dynamic multi-view training example for scratch SLMs.
+
+    Default mix (sums to 1.0):
+      - `15%` unconditional dropout (no `<|topic|>` prefix)
+      - `45%` single semantic theme (from `record.themes`)
+      - `25%` two-theme pair (`"t1, t2"`, or theme + keyword fallback)
+      - `15%` concrete keyword (`record.keywords`, e.g. statworx / corpus-IDF)
+    """
+    body = f"{HAIKU_BOS}\n{record.lines[0]}\n{record.lines[1]}\n{record.lines[2]}\n{HAIKU_EOS}"
+    total = single_theme_prob + pair_theme_prob + keyword_prob + dropout_prob
+    if total <= 0:
+        return body
+
+    u = rng.random() * total
+    if u < dropout_prob:
+        return body
+
+    themes = record.themes
+    keywords = record.keywords or ((record.topic,) if record.topic else ())
+
+    label: str | None = None
+    if u < dropout_prob + single_theme_prob:
+        if themes:
+            label = rng.choice(themes)
+        elif keywords:
+            label = rng.choice(keywords)
+    elif u < dropout_prob + single_theme_prob + pair_theme_prob:
+        if len(themes) >= 2:
+            t1, t2 = rng.sample(themes, 2)
+            label = f"{t1}, {t2}"
+        elif themes and keywords:
+            kw_alt = [k for k in keywords if k.lower() != themes[0].lower()]
+            label = f"{themes[0]}, {rng.choice(kw_alt)}" if kw_alt else themes[0]
+        elif themes:
+            label = themes[0]
+        elif keywords:
+            label = rng.choice(keywords)
+    else:
+        if keywords:
+            label = rng.choice(keywords)
+        elif themes:
+            label = rng.choice(themes)
+
+    if label:
+        clean_label = " ".join(label.strip().split())
+        if clean_label:
+            return f"{TOPIC_TOKEN} {clean_label}\n{body}"
+    return body
+
+
+def sample_multiview_pretrain_texts(
+    records: Sequence[HaikuRecord],
+    *,
+    seed: int = 42,
+    rng: random.Random | None = None,
+    single_theme_prob: float = 0.45,
+    pair_theme_prob: float = 0.25,
+    keyword_prob: float = 0.15,
+    dropout_prob: float = 0.15,
+) -> list[str]:
+    """Sample one multi-view prompt per haiku for an epoch (`+0%` extra steps)."""
+    local_rng = rng if rng is not None else random.Random(seed)
+    return [
+        format_multiview_sample(
+            rec,
+            local_rng,
+            single_theme_prob=single_theme_prob,
+            pair_theme_prob=pair_theme_prob,
+            keyword_prob=keyword_prob,
+            dropout_prob=dropout_prob,
+        )
+        for rec in records
+    ]
+
+
 def format_sft_pair(record: HaikuRecord, *, seed: int | None = None) -> dict[str, str]:
     """Convert a verified 5-7-5 `HaikuRecord` into an instruction/completion pair.
 
-    When `record.topic` is present (e.g., from `statworx/haiku`'s `keywords`),
-    we ask for a haiku *about* that topic using varied templates to avoid
-    overfitting to a single rigid prompt phrasing.
+    When `record.themes` has 2+ semantic themes, alternates cleanly between
+    single-theme and two-theme prompt phrasings so SFT models (NB05–NB06) learn
+    multi-theme adherence. Falls back to `record.topic` on legacy v2 records.
     """
-    if record.topic:
+    selector = seed if seed is not None else abs(hash(record.text))
+    if len(record.themes) >= 2 and (selector % 2 == 0):
+        t1, t2 = record.themes[0], record.themes[1]
+        pair_templates = (
+            "Write a strict 5-7-5 haiku capturing {t1} and {t2}. Output only the three lines.",
+            "Compose a 5-7-5 haiku weaving together {t1} and {t2}.",
+            "Create a three-line haiku (5-7-5 syllables) about {t1} and {t2}.",
+            "Write a haiku inspired by {t1} and {t2}. Reply with only the poem.",
+        )
+        prompt = pair_templates[(selector // 2) % len(pair_templates)].format(t1=t1, t2=t2)
+    elif record.themes or record.topic:
+        topic_label = record.themes[0] if record.themes else str(record.topic)
         templates = (
             "Write a strict 5-7-5 haiku about {topic}. Output only the three lines.",
             "Compose a 5-7-5 haiku inspired by {topic}.",
             "Create a three-line haiku (5-7-5 syllables) capturing {topic}.",
             "Write a haiku about {topic}. Reply with only the poem.",
         )
-        idx = (seed if seed is not None else abs(hash(record.text))) % len(templates)
-        prompt = templates[idx].format(topic=record.topic)
+        prompt = templates[selector % len(templates)].format(topic=topic_label)
     else:
         prompt = "Write a strict 5-7-5 English haiku. Output only the three lines."
 
@@ -525,6 +687,9 @@ def _record_to_dict(rec: HaikuRecord) -> dict[str, Any]:
         "syllables": list(rec.syllables),
         "is_strict_575": rec.is_strict_575,
         "oov_count": rec.oov_count,
+        "themes": list(rec.themes),
+        "theme_scores": list(rec.theme_scores),
+        "keywords": list(rec.keywords),
     }
 
 
@@ -537,6 +702,9 @@ def _record_from_dict(d: dict[str, Any]) -> HaikuRecord:
         syllables=tuple(d.get("syllables", DEFAULT_TARGET)),  # type: ignore[arg-type]
         is_strict_575=bool(d.get("is_strict_575", True)),
         oov_count=int(d.get("oov_count", 0)),
+        themes=tuple(d.get("themes", ())),
+        theme_scores=tuple(float(x) for x in d.get("theme_scores", ())),
+        keywords=tuple(d.get("keywords", ())),
     )
 
 
@@ -562,19 +730,15 @@ def load_hf_pretrain_corpus(
     seed: int = 42,
     cache_dir: str | Path | None = None,
     force_rebuild: bool = False,
+    format_version: str = "v3-multitheme",
+    theme_tagger: str = "auto",
+    embedding_model: str = DEFAULT_EMBEDDING_MODEL,
+    embedding_batch_size: int = 256,
 ) -> tuple[list[HaikuRecord], list[HaikuRecord], list[HaikuRecord], dict[str, CurationStats]]:
-    """Load, clean, deduplicate, and split the HF pretraining corpus.
+    """Load, clean, deduplicate, split, and semantically multi-theme tag the corpus.
 
-    Args:
-        sources: HF dataset IDs to merge. `statworx/haiku` goes first because
-            it includes `keywords` metadata, so deduplication prefers its rows.
-        strict_575_only: Keep `False` for scratch pretraining if you want more
-            vocabulary diversity from `haiku_333K`, or `True` for strict 5-7-5
-            pretraining (recommended ablation!).
-        max_rows_per_source: Cap rows per source (e.g. `1500` when `SMOKE_TEST=True`).
-        cache_dir: Optional persistent directory (e.g., Google Drive) where curated
-            splits are saved as gzipped JSON so future sessions skip downloading.
-        force_rebuild: If `True`, ignore any cached file and re-download/re-curate.
+    `format_version="v3-multitheme"` keeps older `"v2-topics"` caches intact on
+    Drive for clean before/after ablations.
     """
     cache_path: Path | None = None
     if cache_dir is not None:
@@ -582,7 +746,7 @@ def load_hf_pretrain_corpus(
             {
                 "sources": list(sources),
                 "strict_575_only": strict_575_only,
-            "format_version": "v2-topics",
+                "format_version": format_version,
                 "max_rows_per_source": max_rows_per_source,
                 "ratios": list(ratios),
                 "seed": seed,
@@ -594,7 +758,7 @@ def load_hf_pretrain_corpus(
         cache_path = cache_root / f"pretrain_{tag}_{key}.json.gz"
 
         if cache_path.exists() and not force_rebuild:
-            print(f"[cache] Loading curated pretraining corpus from {cache_path}")
+            print(f"[cache] Loading curated pretraining corpus ({format_version}) from {cache_path}")
             with gzip.open(cache_path, "rt", encoding="utf-8") as fh:
                 payload = json.load(fh)
             train = [_record_from_dict(r) for r in payload["train"]]
@@ -634,8 +798,23 @@ def load_hf_pretrain_corpus(
 
     train, val, test = split_records(all_records, ratios=ratios, seed=seed)
 
+    tagger_used = "v2-legacy"
+    if format_version == "v3-multitheme":
+        tagger_used = enrich_splits_with_themes(
+            train,
+            val,
+            test,
+            theme_tagger=theme_tagger,
+            embedding_model=embedding_model,
+            batch_size=embedding_batch_size,
+            show_progress_bar=True,
+        )
+        print(f"[themes] Tagged {len(all_records):,} haikus using '{tagger_used}' (IDF fit on train only).")
+
     if cache_path is not None:
         payload = {
+            "format_version": format_version,
+            "theme_tagger": tagger_used,
             "train": [_record_to_dict(r) for r in train],
             "val": [_record_to_dict(r) for r in val],
             "test": [_record_to_dict(r) for r in test],
@@ -657,6 +836,10 @@ def load_hf_sft_dataset(
     seed: int = 42,
     cache_dir: str | Path | None = None,
     force_rebuild: bool = False,
+    format_version: str = "v3-multitheme",
+    theme_tagger: str = "auto",
+    embedding_model: str = DEFAULT_EMBEDDING_MODEL,
+    embedding_batch_size: int = 256,
 ) -> tuple[list[dict[str, str]], list[dict[str, str]], CurationStats]:
     """Load strictly verified 5-7-5 SFT prompt/completion pairs (optionally cached)."""
     cache_path: Path | None = None
@@ -667,6 +850,7 @@ def load_hf_sft_dataset(
                 "max_rows": max_rows,
                 "ratios": list(ratios),
                 "seed": seed,
+                "format_version": format_version,
             }
         )
         cache_root = Path(cache_dir)
@@ -682,6 +866,7 @@ def load_hf_sft_dataset(
                     "max_rows": None,
                     "ratios": list(ratios),
                     "seed": seed,
+                    "format_version": format_version,
                 }
             )
             full_path = cache_root / f"sft_full_{full_key}.json.gz"
@@ -689,7 +874,7 @@ def load_hf_sft_dataset(
                 cache_path = full_path
 
         if cache_path.exists() and not force_rebuild:
-            print(f"[cache] Loading curated SFT dataset from {cache_path}")
+            print(f"[cache] Loading curated SFT dataset ({format_version}) from {cache_path}")
             with gzip.open(cache_path, "rt", encoding="utf-8") as fh:
                 payload = json.load(fh)
             train_pairs = list(payload["train"])
@@ -717,16 +902,121 @@ def load_hf_sft_dataset(
         raise RuntimeError(f"No strict 5-7-5 SFT records retained from {dataset_name}!")
 
     train_rec, val_rec, _ = split_records(records, ratios=ratios, seed=seed)
+    tagger_used = "v2-legacy"
+    if format_version == "v3-multitheme":
+        tagger_used = enrich_splits_with_themes(
+            train_rec,
+            val_rec,
+            (),
+            theme_tagger=theme_tagger,
+            embedding_model=embedding_model,
+            batch_size=embedding_batch_size,
+        )
+        print(f"[SFT themes] Tagged {len(train_rec) + len(val_rec):,} SFT haikus using '{tagger_used}'.")
+
     all_train_pairs = [format_sft_pair(r, seed=seed + i) for i, r in enumerate(train_rec)]
     val_pairs = [format_sft_pair(r, seed=seed + i) for i, r in enumerate(val_rec)]
 
     if cache_path is not None:
         with gzip.open(cache_path, "wt", encoding="utf-8") as fh:
-            json.dump({"train": all_train_pairs, "val": val_pairs, "stats": asdict(stats)}, fh)
+            json.dump(
+                {
+                    "format_version": format_version,
+                    "theme_tagger": tagger_used,
+                    "train": all_train_pairs,
+                    "val": val_pairs,
+                    "stats": asdict(stats),
+                },
+                fh,
+            )
         print(f"[cache] Saved curated SFT dataset -> {cache_path}")
 
     train_pairs = all_train_pairs[:max_train_examples] if max_train_examples is not None else all_train_pairs
     return train_pairs, val_pairs, stats
+
+
+def build_hf_dataset_card(
+    repo_id: str,
+    stats: dict[str, CurationStats],
+    *,
+    train_count: int,
+    val_count: int,
+    test_count: int,
+    sft_train_count: int = 0,
+    sft_val_count: int = 0,
+    tagger_method: str = DEFAULT_EMBEDDING_MODEL,
+    top_themes: Sequence[tuple[str, int]] | None = None,
+) -> str:
+    """Build a complete Hugging Face Dataset Card (`README.md`) with citations."""
+    total = train_count + val_count + test_count
+    stats_lines = [
+        "| Source | Raw | Retained | Retention | Dropped (Profanity) | Dropped (Noise) | Dropped (Dup) |",
+        "| --- | ---: | ---: | ---: | ---: | ---: | ---: |",
+    ]
+    for src, st in stats.items():
+        stats_lines.append(
+            f"| `{src}` | {st.raw_count:,} | {st.retained_count:,} | "
+            f"{st.retention_rate * 100:.1f}% | {st.dropped_profanity:,} | "
+            f"{st.dropped_noise:,} | {st.dropped_duplicate:,} |"
+        )
+
+    top_theme_section = ""
+    if top_themes:
+        rows = "\n".join(f"| `{name}` | {cnt:,} |" for name, cnt in top_themes)
+        top_theme_section = (
+            "\n## Top Themes (Training Split)\n\n"
+            "| Theme | Count |\n| --- | ---: |\n"
+            f"{rows}\n"
+        )
+
+    taxonomy_md = render_taxonomy_markdown()
+    return "\n".join(
+        [
+            "---",
+            "license: mit",
+            "language:",
+            "  - en",
+            "task_categories:",
+            "  - text-generation",
+            "tags:",
+            "  - haiku",
+            "  - poetry",
+            "  - multi-label",
+            "  - syllable-verified",
+            "pretty_name: Haiku Multi-Theme (100-Theme Semantic Corpus)",
+            "---",
+            "",
+            f"# `{repo_id}`",
+            "",
+            "Curated, deduplicated, profanity-filtered English haiku corpus enriched with",
+            f"**1–3 semantic themes** from a 100-theme ontology using `{tagger_method}`,",
+            "plus concrete imagery keywords (`statworx/haiku` metadata + training-split corpus IDF).",
+            "",
+            "## Split Sizes & Zero-Leakage Guarantee",
+            "",
+            f"- **Train:** `{train_count:,}` haikus",
+            f"- **Validation:** `{val_count:,}` haikus",
+            f"- **Test:** `{test_count:,}` haikus",
+            f"- **Total:** `{total:,}` unique English 3-line haikus",
+            f"- **Strict 5-7-5 SFT Reference:** train=`{sft_train_count:,}` / val=`{sft_val_count:,}`",
+            "- Cross-source deduplication uses normalized punctuation/case-insensitive keys **before** splitting.",
+            "- Corpus-IDF keyword weights are fit **strictly on the training split**.",
+            "",
+            "## Curation Audit",
+            "",
+            "\n".join(stats_lines),
+            top_theme_section,
+            "## Source Datasets & Attribution",
+            "",
+            "- [`statworx/haiku`](https://huggingface.co/datasets/statworx/haiku) — cleaned for profanity, slurs, and bracketed stage annotations.",
+            "- [`taucris/haiku_333K`](https://huggingface.co/datasets/taucris/haiku_333K) — deduplicated against `statworx/haiku`.",
+            "- Generated by [`haiku-lm-lab`](https://github.com/Albluca/haiku-lm-lab) (`notebooks/00_prepare_data.ipynb`).",
+            "",
+            "---",
+            "",
+            taxonomy_md,
+        ]
+    )
 
 
 def load_eval_prompts(
@@ -835,6 +1125,7 @@ def load_cached_pretrain_corpus(
     max_rows_per_source: int | None = None,
     ratios: tuple[float, float, float] = (0.90, 0.05, 0.05),
     seed: int = 42,
+    format_version: str = "v3-multitheme",
 ) -> tuple[list[HaikuRecord], list[HaikuRecord], list[HaikuRecord], dict[str, CurationStats]]:
     """Load curated pretraining splits prepared by `00_prepare_data.ipynb`.
 
@@ -847,7 +1138,7 @@ def load_cached_pretrain_corpus(
         {
             "sources": list(sources),
             "strict_575_only": strict_575_only,
-            "format_version": "v2-topics",
+            "format_version": format_version,
             "max_rows_per_source": max_rows_per_source,
             "ratios": list(ratios),
             "seed": seed,
@@ -861,7 +1152,7 @@ def load_cached_pretrain_corpus(
             {
                 "sources": list(sources),
                 "strict_575_only": strict_575_only,
-            "format_version": "v2-topics",
+                "format_version": format_version,
                 "max_rows_per_source": None,
                 "ratios": list(ratios),
                 "seed": seed,
@@ -875,7 +1166,7 @@ def load_cached_pretrain_corpus(
         existing = sorted(p.name for p in cache_root.glob("pretrain_*.json.gz"))
         hint = (
             f"\nFound other cache file(s) in {cache_root}: {existing} "
-            "(likely an older v1 cache without v2-topics or a SMOKE_TEST cache)."
+            f"(likely an older cache such as v2-topics, or a SMOKE_TEST cache — expected {format_version})."
             if existing
             else ""
         )
@@ -884,7 +1175,7 @@ def load_cached_pretrain_corpus(
             "Please run notebooks/00_prepare_data.ipynb (with SMOKE_TEST=False) first to prepare & cache the data."
         )
 
-    print(f"[cache] Loading curated pretraining corpus from {cache_path}")
+    print(f"[cache] Loading curated pretraining corpus ({format_version}) from {cache_path}")
     with gzip.open(cache_path, "rt", encoding="utf-8") as fh:
         payload = json.load(fh)
     train = [_record_from_dict(r) for r in payload["train"]]

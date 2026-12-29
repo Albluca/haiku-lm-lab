@@ -10,13 +10,13 @@ Standard **Byte-Pair Encoding (BPE)** subword tokenizers slice English words by 
 
 `haiku-lm-lab` measures that failure mode quantitatively on a held-out set of 200 unseen prompts (`davanstrien/haiku_prompts`) and solves it progressively across **seven** Google Colab notebooks spanning **Keras 3**, **native PyTorch**, **KerasHub (JAX)**, and **Unsloth + Hugging Face TRL**:
 
-0. **Notebook 00 — Prepare Data & Shared Tokenizer (CPU):** One-time download, profanity/noise filtering, topic tagging (`v2-topics`), deduplication, 90/5/5 splitting, and shared 4,096-token BPE tokenizer caching to Google Drive.
-1. **Notebook 01 — Keras 3 Dense Transformer SLM (~6.59M):** Custom BPE tokenizer (`vocab_size=4096`, `seq_len=64`) + controlled **JAX vs. PyTorch backend throughput benchmark** on Colab L4 (`bfloat16`).
-2. **Notebook 02 — Native PyTorch Dense Transformer SLM (~6.59M):** Architectural twin (`RoPE`, `RMSNorm`, `SwiGLU`, `GQA`, `SDPA`) with `torch.compile`, gradient accumulation, and **KV-cache vs. uncached latency benchmark**.
-3. **Notebook 03 — Keras 3 Selective SSM (`Mamba`-style) SLM (~6.31M):** Attention-free linear-time architecture (`DepthwiseConv1D` + memory-safe `ops.scan` recurrence + `O(1)` constant-memory recurrent decoding) benchmarked head-to-head against NB01/NB02 on the exact same `v2-topics` split.
+0. **Notebook 00 — Prepare Data, 100-Theme Tagging & Shared Tokenizer (L4 / CPU):** One-time download, profanity/noise filtering, deduplication, zero-leakage 90/5/5 splitting, **semantic multi-theme tagging** via `BAAI/bge-base-en-v1.5` (with automatic CPU lexical+IDF fallback; full guide: [`docs/themes_taxonomy.md`](docs/themes_taxonomy.md)), shared 4,096-token BPE tokenizer caching, and public HF Hub dataset publishing (`Albluca/haiku-multitheme`).
+1. **Notebook 01 — Keras 3 Dense Transformer SLM (~6.59M):** Custom BPE tokenizer (`vocab_size=4096`, `seq_len=64`) + dynamic per-epoch multi-view sampling + controlled **JAX vs. PyTorch backend throughput benchmark** on Colab L4 (`bfloat16`).
+2. **Notebook 02 — Native PyTorch Dense Transformer SLM (~6.59M):** Architectural twin (`RoPE`, `RMSNorm`, `SwiGLU`, `GQA`, `SDPA`) with `torch.compile`, dynamic per-epoch multi-view sampling, gradient accumulation, and **KV-cache vs. uncached latency benchmark**.
+3. **Notebook 03 — Keras 3 Selective SSM (`Mamba`-style) SLM (~6.31M):** Attention-free linear-time architecture (`DepthwiseConv1D` + memory-safe `ops.scan` recurrence + `O(1)` constant-memory recurrent decoding) benchmarked head-to-head against NB01/NB02 on the exact same `v3-multitheme` split.
 4. **Notebook 04 — Keras 3 Sparse MoE Transformer SLM (~6.61M active / ~19.29M total):** Identical GQA+RoPE attention to NB01, swapping the dense FFN for **8 SwiGLU experts with Top-2 routing**, Switch auxiliary load-balancing loss, and per-layer routing entropy analysis.
-5. **Notebook 05 — KerasHub Gemma 3 LoRA:** Fine-tune `google/gemma-3-1b-it` (configurable to `4b-it`) with JAX backend and `backbone.enable_lora(rank=16)` on strictly verified 5-7-5 pairs.
-6. **Notebook 06 — Unsloth + HF TRL (`SFT → GRPO`, optional `DPO`):** Align `Gemma 3 (4B)` via 4-bit NF4 QLoRA (or `Qwen 3.5 (4B/9B)` via 16-bit LoRA — see compatibility note below) using verifiable RL rewards from `src/haiku_lab/rewards.py`, then export **4-bit GGUF (`q4_k_m`)**.
+5. **Notebook 05 — KerasHub Gemma 3 LoRA:** Fine-tune `google/gemma-3-1b-it` (configurable to `4b-it`) with JAX backend and `backbone.enable_lora(rank=16)` on strictly verified 5-7-5 multi-theme pairs.
+6. **Notebook 06 — Unsloth + HF TRL (`SFT → GRPO`, optional `DPO`):** Align `Gemma 3 (4B)` via 4-bit NF4 QLoRA (or `Qwen 3.5 (4B/9B)` via 16-bit LoRA — see compatibility note below) using 5 verifiable RL rewards from `src/haiku_lab/rewards.py` (including 3-line-gated semantic topic adherence), then export **4-bit GGUF (`q4_k_m`)**.
 
 ---
 
@@ -33,9 +33,10 @@ flowchart LR
 
     subgraph Pkg["src/haiku_lab/ (Shared, DRY, CPU-Tested)"]
         S["syllables.py\ncmudict + OOV fallback\nstrict 5-7-5 parser"]
-        DA["data.py\nfilter, audit, topic tags,\ndedup, Drive caching"]
-        R["rewards.py\nGRPO verifiable rewards"]
-        E["eval.py\n5-7-5 rate, MAE, rep,\nforgetting, telemetry"]
+        TH["themes.py\n100-theme ontology\nbge-base + CPU fallback"]
+        DA["data.py\nfilter, audit, multi-view,\ndedup, Drive caching"]
+        R["rewards.py\n5 GRPO verifiable rewards"]
+        E["eval.py\n5-7-5, MAE, Topic, rep,\nforgetting, telemetry"]
         MK["models_keras.py\nDense Transformer (~6.59M)"]
         MT["models_torch.py\nPyTorch Twin + KV-cache"]
         MM["models_mamba_keras.py\nSelective SSM / Mamba (~6.31M)"]
@@ -43,7 +44,7 @@ flowchart LR
     end
 
     subgraph NB["Google Colab Notebooks"]
-        N0["00_prepare_data.ipynb\nCPU: cache + tokenizer"]
+        N0["00_prepare_data.ipynb\nL4/CPU: v3-multitheme + tok"]
         N1["01_haiku_slm_keras3.ipynb\nL4 bf16: Dense JAX vs Torch"]
         N2["02_haiku_slm_pytorch.ipynb\nL4 bf16: compile + KV-cache"]
         N3["03_haiku_slm_mamba_keras3.ipynb\nL4 bf16: Selective SSM O(1)"]
@@ -55,6 +56,7 @@ flowchart LR
     UI["app/demo.py\nGradio Live 5-7-5 Verifier"]
 
     D1 & D2 & D3 --> N0 --> DA --> S
+    TH --> DA & E & R
     D4 --> N6
     S --> R & E & UI
     MK --> N1
@@ -72,7 +74,7 @@ flowchart LR
 
 | Notebook | Focus | GPU Target | Colab Link |
 | --- | --- | --- | --- |
-| `00_prepare_data.ipynb` | One-time data curation (`v2-topics`), SFT cache, shared tokenizer | **CPU** | [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/Albluca/haiku-lm-lab/blob/main/notebooks/00_prepare_data.ipynb) |
+| `00_prepare_data.ipynb` | One-time `v3-multitheme` curation (100 themes), SFT cache, tokenizer, HF publish | **L4** *(or CPU)* | [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/Albluca/haiku-lm-lab/blob/main/notebooks/00_prepare_data.ipynb) |
 | `01_haiku_slm_keras3.ipynb` | ~6.59M Dense Transformer SLM, JAX vs. Torch benchmark | **L4 (`bf16`)** | [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/Albluca/haiku-lm-lab/blob/main/notebooks/01_haiku_slm_keras3.ipynb) |
 | `02_haiku_slm_pytorch.ipynb` | ~6.59M Dense Transformer twin, `torch.compile`, KV-cache speedup | **L4 (`bf16`)** | [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/Albluca/haiku-lm-lab/blob/main/notebooks/02_haiku_slm_pytorch.ipynb) |
 | `03_haiku_slm_mamba_keras3.ipynb` | ~6.31M Selective SSM (Mamba-style), `O(1)` recurrent decode | **L4 (`bf16`)** | [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/Albluca/haiku-lm-lab/blob/main/notebooks/03_haiku_slm_mamba_keras3.ipynb) |
@@ -86,7 +88,7 @@ flowchart LR
 
 ### Hugging Face Token (`HF_TOKEN`) Setup
 
-`HF_TOKEN` is a **Hugging Face User Access Token** used to download gated Gemma 3 weights (required for Notebooks 05 & 06) and optionally push trained adapters or GGUF exports back to the Hub (`HF_PUSH = True`):
+`HF_TOKEN` is a **Hugging Face User Access Token** used to download gated Gemma 3 weights (required for Notebooks 05 & 06) and optionally push curated datasets, trained adapters, or GGUF exports back to the Hub (`HF_PUSH = True`):
 
 1. Create a token at [huggingface.co/settings/tokens](https://huggingface.co/settings/tokens) (**Read** to download models, or **Write** if pushing artifacts).
 2. Accept Google's Gemma 3 license on Hugging Face (e.g., [`google/gemma-3-1b-it`](https://huggingface.co/google/gemma-3-1b-it) and [`google/gemma-3-4b-it`](https://huggingface.co/google/gemma-3-4b-it)).
@@ -99,26 +101,26 @@ flowchart LR
 
 Populate these cells directly from the JSON reports written by each notebook (`eval_report_*.json` / `compare_reports()`):
 
-### A. Scratch Haiku-SLM Architecture Comparison (`L4 bfloat16`, shared NB00 `v2-topics` cache)
+### A. Scratch Haiku-SLM Architecture Comparison (`L4 bfloat16`, shared NB00 `v3-multitheme` cache)
 
-| Architecture / Framework | Active / Total Params | Best Val Loss ↓ | Train Tok/s ↑ | Strict 5-7-5 ↑ | Decode Speedup |
-| --- | ---: | ---: | ---: | ---: | ---: |
-| Dense Transformer — Keras 3 (`jax`, NB01) | `6.59M / 6.59M` | `TBD` | `TBD` | `TBD%` | — |
-| Dense Transformer — Keras 3 (`torch`, NB01 bench) | `6.59M / 6.59M` | — | `TBD` | — | — |
-| Dense Transformer — Native PyTorch (`torch.compile`, NB02) | `6.59M / 6.59M` | `TBD` | `TBD` | `TBD%` | `TBDx` (KV-cache) |
-| Selective SSM (Mamba-style) — Keras 3 (`jax`, NB03) | `6.31M / 6.31M` | `TBD` | `TBD` | `TBD%` | `TBDx` (`O(1)` state) |
-| Sparse MoE (8×, Top-2) — Keras 3 (`jax`, NB04) | `6.61M / 19.29M` | `TBD` | `TBD` | `TBD%` | — |
+| Architecture / Framework | Active / Total Params | Best Val Loss ↓ | Train Tok/s ↑ | Strict 5-7-5 ↑ | Topic ↑ | Decode Speedup |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Dense Transformer — Keras 3 (`jax`, NB01) | `6.59M / 6.59M` | `TBD` | `TBD` | `TBD%` | `TBD` | — |
+| Dense Transformer — Keras 3 (`torch`, NB01 bench) | `6.59M / 6.59M` | — | `TBD` | — | — | — |
+| Dense Transformer — Native PyTorch (`torch.compile`, NB02) | `6.59M / 6.59M` | `TBD` | `TBD` | `TBD%` | `TBD` | `TBDx` (KV-cache) |
+| Selective SSM (Mamba-style) — Keras 3 (`jax`, NB03) | `6.31M / 6.31M` | `TBD` | `TBD` | `TBD%` | `TBD` | `TBDx` (`O(1)` state) |
+| Sparse MoE (8×, Top-2) — Keras 3 (`jax`, NB04) | `6.61M / 19.29M` | `TBD` | `TBD` | `TBD%` | `TBD` | — |
 
 ### B. LLM Fine-Tuning & RL Alignment (200 Unseen Prompts)
 
-| Model | Strict 5-7-5 ↑ | 3-Line Acc ↑ | MAE (3-line) ↓ | MAE (all) ↓ | Rep Line ↓ | Forgetting ↑ | Tok/s ↑ | Peak VRAM |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| Base `gemma-3-1b-it` (NB05) | `TBD%` | `TBD%` | `TBD` | `TBD` | `TBD%` | `TBD%` | `TBD` | `TBD MB` |
-| KerasHub LoRA `r=16` `gemma-3-1b-it` (NB05) | `TBD%` | `TBD%` | `TBD` | `TBD` | `TBD%` | `TBD%` | `TBD` | `TBD MB` |
-| Base `gemma-3-4b-it` (NB06) | `TBD%` | `TBD%` | `TBD` | `TBD` | `TBD%` | `TBD%` | `TBD` | `TBD MB` |
-| Unsloth QLoRA SFT `gemma-3-4b-it` (NB06) | `TBD%` | `TBD%` | `TBD` | `TBD` | `TBD%` | `TBD%` | `TBD` | `TBD MB` |
-| Unsloth QLoRA SFT + **GRPO** (NB06) | `TBD%` | `TBD%` | `TBD` | `TBD` | `TBD%` | `TBD%` | `TBD` | `TBD MB` |
-| Unsloth QLoRA SFT + **DPO** (NB06 toggle) | `TBD%` | `TBD%` | `TBD` | `TBD` | `TBD%` | `TBD%` | `TBD` | `TBD MB` |
+| Model | Strict 5-7-5 ↑ | 3-Line Acc ↑ | MAE (3-line) ↓ | MAE (all) ↓ | Topic ↑ | Rep Line ↓ | Forgetting ↑ | Tok/s ↑ | Peak VRAM |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Base `gemma-3-1b-it` (NB05) | `TBD%` | `TBD%` | `TBD` | `TBD` | `TBD` | `TBD%` | `TBD%` | `TBD` | `TBD MB` |
+| KerasHub LoRA `r=16` `gemma-3-1b-it` (NB05) | `TBD%` | `TBD%` | `TBD` | `TBD` | `TBD` | `TBD%` | `TBD%` | `TBD` | `TBD MB` |
+| Base `gemma-3-4b-it` (NB06) | `TBD%` | `TBD%` | `TBD` | `TBD` | `TBD` | `TBD%` | `TBD%` | `TBD` | `TBD MB` |
+| Unsloth QLoRA SFT `gemma-3-4b-it` (NB06) | `TBD%` | `TBD%` | `TBD` | `TBD` | `TBD` | `TBD%` | `TBD%` | `TBD` | `TBD MB` |
+| Unsloth QLoRA SFT + **GRPO** (NB06) | `TBD%` | `TBD%` | `TBD` | `TBD` | `TBD` | `TBD%` | `TBD%` | `TBD` | `TBD MB` |
+| Unsloth QLoRA SFT + **DPO** (NB06 toggle) | `TBD%` | `TBD%` | `TBD` | `TBD` | `TBD` | `TBD%` | `TBD%` | `TBD` | `TBD MB` |
 
 ---
 
@@ -126,7 +128,7 @@ Populate these cells directly from the JSON reports written by each notebook (`e
 
 | Phase | GPU | Est. Wall Time | Est. CU Cost | Safety Guardrail |
 | --- | --- | ---: | ---: | --- |
-| NB00 — Data cache & shared tokenizer | CPU | ~2–5 min | ~0 CU | One-time Drive cache for NB01–06 |
+| NB00 — `v3-multitheme` cache, 100-theme tagger & tokenizer | L4 *(or CPU)* | ~3–4 min | ~0.5 CU | One-time Drive cache + HF dataset |
 | NB01 — Dense Transformer SLM (Keras 3) | L4 (`bf16`) | ~10–15 min | ~2–4 CU | Subprocess isolation + Drive ckpt |
 | NB02 — Dense Transformer SLM (PyTorch) | L4 (`bf16`) | ~8–12 min | ~2–3 CU | Reuses NB00 cache + Drive ckpt |
 | NB03 — Selective SSM / Mamba (Keras 3) | L4 (`bf16`) | ~12–20 min | ~3–5 CU | `O(1)` parity check + Drive ckpt |
@@ -137,14 +139,17 @@ Populate these cells directly from the JSON reports written by each notebook (`e
 
 ---
 
-## Datasets & Curation Policy
+## Datasets, 100-Theme Taxonomy & Curation Policy
 
 100% English haiku domain — **zero** Shakespeare, sonnets, or TinyStories mixed into training:
 
-- **Pretraining (NB01–04):** `statworx/haiku` (~49k `" / "`-delimited rows, curated for profanity/slurs/`[Laugh]` annotations) + `taucris/haiku_333K` (~333k rows), cross-source deduplicated and formatted as `<|haiku|>\n...\n<|end|>`.
-- **SFT (NB05–06):** Strictly verified 5-7-5 rows from `statworx/haiku` (`max_oov_words=0`, 100% CMUdict-verified targets) paired with `keywords` topic prompts.
+- **Pretraining (NB01–04):** `statworx/haiku` (~49k `" / "`-delimited rows, cleaned for profanity/slurs/`[Laugh]`) + `taucris/haiku_333K` (~333k rows), cross-source deduplicated **before** splitting (`334,173` train / `18,565` val / `18,566` test).
+- **100-Theme Semantic Enrichment (`v3-multitheme`):** Rather than spending ~6–40 CU running a 4B generative LLM over 371k rows (or relying solely on literal longest words, which teaches a copy-shortcut), NB00 encodes every haiku against **100 curated themes (10 pillars × 10 themes)** using `BAAI/bge-base-en-v1.5` (`109M`, ~3–4 min / ~0.5 CU on L4) with adaptive Top-1..3 assignment and training-split-only corpus-IDF keywords. See [`docs/themes_taxonomy.md`](docs/themes_taxonomy.md) for every theme's selection rationale.
+- **Dynamic Multi-View Training (NB01–04):** Per-epoch sampling (`45%` single semantic theme, `25%` two-theme pair, `15%` concrete keyword, `15%` unconditional dropout) adds `+0%` extra GPU steps while preserving older `v2-topics` Drive caches for ablations.
+- **SFT (NB05–06):** Strictly verified 5-7-5 rows from `statworx/haiku` (`max_oov_words=0`, 100% CMUdict-verified targets) paired with varied single- and two-theme prompts.
 - **Held-out Evaluation (200 unseen prompts):** `davanstrien/haiku_prompts` (`instructions` column), kept strictly disjoint from GRPO training prompts.
 - **Optional DPO Comparison (NB06):** `davanstrien/haiku_dpo`, re-audited with `haiku_lab.syllables.validate_haiku` so every `chosen` haiku is strictly 5-7-5.
+- **Published Dataset Artifact:** [`Albluca/haiku-multitheme`](https://huggingface.co/datasets/Albluca/haiku-multitheme) (published automatically from NB00 when `HF_PUSH=True` and `SMOKE_TEST=False`).
 
 ---
 

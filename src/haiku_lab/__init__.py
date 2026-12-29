@@ -21,9 +21,10 @@ from .syllables import (
     parse_haiku_lines,
     validate_haiku,
 )
+from .themes import THEME_PILLARS, THEME_TAXONOMY, ThemeSpec
 
 # Special delimiters shared between the custom BPE tokenizer, data formatter,
-# scratch SLM notebooks (01-02), and syllable parser/reward functions.
+# scratch SLM notebooks (01-04), and syllable parser/reward functions.
 PAD_TOKEN = "<|pad|>"
 BOS_HAIKU_TOKEN = "<|haiku|>"
 EOS_HAIKU_TOKEN = "<|end|>"
@@ -39,6 +40,9 @@ __all__ = [
     "UNK_TOKEN",
     "TOPIC_TOKEN",
     "SPECIAL_TOKENS",
+    "THEME_PILLARS",
+    "THEME_TAXONOMY",
+    "ThemeSpec",
     "HaikuCheck",
     "count_word_syllables",
     "count_line_syllables",

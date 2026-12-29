@@ -37,6 +37,10 @@ keras = [
 app = [
     "gradio>=4.44.0",
 ]
+# Bi-encoder semantic multi-theme tagging & topic-adherence scoring (`BAAI/bge-base-en-v1.5`).
+embeddings = [
+    "sentence-transformers>=3.0.0",
+]
 # Local development, linting, and unit testing.
 dev = [
     "pytest>=8.0.0",

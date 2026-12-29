@@ -33,6 +33,7 @@ from collections.abc import Callable, Sequence
 from typing import Any
 
 from .syllables import DEFAULT_TARGET, count_line_syllables, parse_haiku_lines, validate_haiku
+from .themes import score_topic_adherence
 
 # Detects common LLM chatty preambles/postambles that violate "haiku only".
 _CHATTER_RE = re.compile(
@@ -225,28 +226,98 @@ def reward_no_repetition(completions: Sequence[Any], **kwargs: Any) -> list[floa
     return scores
 
 
+def _prompt_to_text(prompt: Any) -> str:
+    """Extract user prompt text from either a plain string or TRL chat turn list."""
+    if isinstance(prompt, str):
+        return prompt
+    if isinstance(prompt, list):
+        # Prefer the last user message when given a system + user chat conversation.
+        for msg in reversed(prompt):
+            if isinstance(msg, dict) and msg.get("role") == "user":
+                return str(msg.get("content", ""))
+        if prompt:
+            last = prompt[-1]
+            if isinstance(last, dict):
+                return str(last.get("content", ""))
+            return str(last)
+    if isinstance(prompt, dict):
+        return str(prompt.get("content", ""))
+    return str(prompt)
+
+
+def reward_topic_adherence(
+    completions: Sequence[Any],
+    prompts: Sequence[Any] | None = None,
+    **kwargs: Any,
+) -> list[float]:
+    """Reward semantic/lexical fidelity to the requested prompt theme (`[0.0, 1.0]`).
+
+    Anti-reward-hacking gate:
+        Full credit (`1.0x`) requires outputting the exact target line count
+        (default 3 lines). Outputs with wrong line counts (e.g., a 1-line dump
+        of topic keywords) are scaled down to **`0.25x`** so structure and
+        strict 5-7-5 compliance stay dominant.
+
+    Uses `BAAI/bge-base-en-v1.5` when a GPU + `sentence-transformers` are
+    available (`topic_mode="auto"`), falling back cleanly to the deterministic
+    100-theme taxonomy/lexical scorer on CPU.
+    """
+    if prompts is None or len(prompts) != len(completions):
+        return [0.0] * len(completions)
+
+    target_n = len(kwargs.get("target", DEFAULT_TARGET))
+    topic_mode = str(kwargs.get("topic_mode", "auto"))
+    prompt_texts = [_prompt_to_text(p) for p in prompts]
+    comp_texts = [_completion_to_text(c) for c in completions]
+
+    raw_sims, _ = score_topic_adherence(prompt_texts, comp_texts, mode=topic_mode)
+    scores: list[float] = []
+    for text, sim in zip(comp_texts, raw_sims, strict=True):
+        lines = parse_haiku_lines(text)
+        if not lines:
+            scores.append(0.0)
+        elif len(lines) == target_n:
+            scores.append(round(float(sim), 4))
+        else:
+            scores.append(round(float(0.25 * sim), 4))
+    return scores
+
+
 # Plug directly into `GRPOTrainer(..., reward_funcs=DEFAULT_REWARD_FUNCS)`.
-# Total theoretical score range: [-0.5, +4.0] per completion.
+# Total theoretical score range: [-0.5, +5.0] per completion.
 DEFAULT_REWARD_FUNCS: list[RewardFunc] = [
     reward_line_count,
     reward_syllables_575,
     reward_format,
     reward_no_repetition,
+    reward_topic_adherence,
 ]
 
 
-def score_completion(completion: Any, target: tuple[int, int, int] = DEFAULT_TARGET) -> dict[str, float]:
+def score_completion(
+    completion: Any,
+    target: tuple[int, int, int] = DEFAULT_TARGET,
+    prompt: Any | None = None,
+    *,
+    topic_mode: str = "auto",
+) -> dict[str, float]:
     """Compute all individual reward components plus total score for one output."""
     lc = reward_line_count([completion], target=target)[0]
     syl = reward_syllables_575([completion], target=target)[0]
     fmt = reward_format([completion])[0]
     norep = reward_no_repetition([completion])[0]
+    topic = (
+        reward_topic_adherence([completion], prompts=[prompt], target=target, topic_mode=topic_mode)[0]
+        if prompt is not None
+        else 0.0
+    )
     return {
         "line_count": lc,
         "syllables_575": syl,
         "format": fmt,
         "no_repetition": norep,
-        "total": round(lc + syl + fmt + norep, 4),
+        "topic_adherence": topic,
+        "total": round(lc + syl + fmt + norep + topic, 4),
     }
 
 
@@ -254,20 +325,30 @@ def combine_rewards(
     completions: Sequence[Any],
     weights: dict[str, float] | None = None,
     target: tuple[int, int, int] = DEFAULT_TARGET,
+    prompts: Sequence[Any] | None = None,
+    topic_mode: str = "auto",
 ) -> list[float]:
-    """Compute a weighted scalar reward across all four verifiable components."""
-    w = weights or {"line_count": 1.0, "syllables_575": 1.0, "format": 1.0, "no_repetition": 1.0}
+    """Compute a weighted scalar reward across all five verifiable components."""
+    w = weights or {
+        "line_count": 1.0,
+        "syllables_575": 1.0,
+        "format": 1.0,
+        "no_repetition": 1.0,
+        "topic_adherence": 1.0,
+    }
     lc = reward_line_count(completions, target=target)
     syl = reward_syllables_575(completions, target=target)
     fmt = reward_format(completions)
     norep = reward_no_repetition(completions)
+    topic = reward_topic_adherence(completions, prompts=prompts, target=target, topic_mode=topic_mode)
     return [
         round(
             w.get("line_count", 1.0) * a
             + w.get("syllables_575", 1.0) * b
             + w.get("format", 1.0) * c
-            + w.get("no_repetition", 1.0) * d,
+            + w.get("no_repetition", 1.0) * d
+            + w.get("topic_adherence", 1.0) * e,
             4,
         )
-        for a, b, c, d in zip(lc, syl, fmt, norep, strict=True)
+        for a, b, c, d, e in zip(lc, syl, fmt, norep, topic, strict=True)
     ]

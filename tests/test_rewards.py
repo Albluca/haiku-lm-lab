@@ -7,6 +7,7 @@ from haiku_lab.rewards import (
     reward_line_count,
     reward_no_repetition,
     reward_syllables_575,
+    reward_topic_adherence,
     score_completion,
 )
 
@@ -65,6 +66,27 @@ def test_trl_chat_message_completions_are_supported():
     assert reward_syllables_575(chat_comps)[0] == 2.0
     assert reward_format(chat_comps)[0] == 0.5
     assert reward_no_repetition(chat_comps)[0] > 0.0
+
+
+def test_reward_topic_adherence_is_three_line_gated():
+    prompt = [{"role": "user", "content": "Write a haiku about autumn rain and leaves."}]
+    # On-topic 3-line haiku vs. 1-line keyword dump vs. empty.
+    scores = reward_topic_adherence(
+        [PERFECT, "autumn rain leaves", ""],
+        prompts=[prompt, prompt, prompt],
+        topic_mode="lexical",
+    )
+    assert scores[0] > 0.0
+    assert scores[1] <= 0.25
+    assert scores[0] > scores[1]
+    assert scores[2] == 0.0
+
+    # Missing prompts safely return 0.0 (backward compatible).
+    assert reward_topic_adherence([PERFECT], prompts=None) == [0.0]
+
+    # score_completion includes topic_adherence when prompt is passed.
+    s_with_prompt = score_completion(PERFECT, prompt="Write a haiku about autumn rain.", topic_mode="lexical")
+    assert s_with_prompt["topic_adherence"] > 0.0
 
 
 def test_combine_rewards_returns_weighted_scores():

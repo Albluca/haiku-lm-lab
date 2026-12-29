@@ -35,16 +35,31 @@ def test_evaluate_generations_and_json_roundtrip(tmp_path):
     assert rep.repeated_line_rate == 0.5
     assert rep.degeneration_rate == 0.5
     assert rep.mae_overall is not None and rep.mae_overall > 0.0
+    assert rep.topic_adherence is not None
+    assert rep.topic_adherence_method == "lexical"
 
     out_path = tmp_path / "report.json"
     save_report_json(rep, out_path)
     reloaded = load_report_json(out_path)
     assert reloaded.model_name == rep.model_name
     assert reloaded.strict_575_rate == rep.strict_575_rate
+    assert reloaded.topic_adherence == rep.topic_adherence
 
     md = compare_reports([reloaded])
     assert "| UnitTestModel |" in md
+    assert "Topic ↑" in md
     assert "50.0%" in md
+
+    # Backward compatibility with legacy JSON files saved before topic_adherence existed.
+    import json
+    legacy = json.loads(out_path.read_text(encoding="utf-8"))
+    legacy.pop("topic_adherence", None)
+    legacy.pop("topic_adherence_method", None)
+    legacy_path = tmp_path / "legacy.json"
+    legacy_path.write_text(json.dumps(legacy), encoding="utf-8")
+    loaded_legacy = load_report_json(legacy_path)
+    assert loaded_legacy.topic_adherence is None
+    assert "—" in compare_reports([loaded_legacy])
 
 
 def test_evaluate_forgetting_scores_expected_answers():
