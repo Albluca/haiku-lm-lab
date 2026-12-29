@@ -29,7 +29,7 @@ data = [
 torch = [
     "torch>=2.3.0",
 ]
-# Backend-agnostic Keras 3 SLM (Notebook 01) and KerasHub LoRA (Notebook 03).
+# Backend-agnostic Keras 3 SLMs (Notebooks 01, 03–04) and KerasHub LoRA (Notebook 05).
 keras = [
     "keras>=3.8.0",
 ]

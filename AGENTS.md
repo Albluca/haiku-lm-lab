@@ -27,10 +27,10 @@ haiku-lm-lab/
 │   ├── 00_prepare_data.ipynb
 │   ├── 01_haiku_slm_keras3.ipynb
 │   ├── 02_haiku_slm_pytorch.ipynb
-│   ├── 03_gemma_lora_kerashub.ipynb
-│   ├── 04_llm_qlora_grpo_unsloth.ipynb
-│   ├── 05_haiku_slm_mamba_keras3.ipynb
-│   └── 06_haiku_slm_moe_keras3.ipynb
+│   ├── 03_haiku_slm_mamba_keras3.ipynb
+│   ├── 04_haiku_slm_moe_keras3.ipynb
+│   ├── 05_gemma_lora_kerashub.ipynb
+│   └── 06_llm_qlora_grpo_unsloth.ipynb
 ├── app/
 │   └── demo.py                     # Gradio UI with live per-line syllable verifier
 ├── scripts/

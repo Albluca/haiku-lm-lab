@@ -15,7 +15,7 @@ Why compare Sparse MoE against a Dense Transformer on 5-7-5 haikus?
     To prevent router collapse (all tokens routed to 1 expert), we add the
     Switch / Mixtral auxiliary load-balancing loss *only during training*
     (`training=True`) so validation loss remains pure cross-entropy, directly
-    comparable against Notebook 01 (Dense) and Notebook 05 (Mamba).
+    comparable against Notebook 01 (Dense) and Notebook 03 (Mamba).
 
 Exact parameter count math (default `MoEConfig`):
     - Tied token embedding (4096 * 256)                 =  1,048,576

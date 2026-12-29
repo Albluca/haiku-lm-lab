@@ -460,7 +460,7 @@ def split_records(
 
 
 def format_pretrain_sample(record: HaikuRecord, *, include_topic: bool = True) -> str:
-    """Format a haiku for scratch SLM pretraining (Notebooks 01–02).
+    """Format a haiku for scratch SLM pretraining (Notebooks 01–04).
 
     When `include_topic=True` and `record.topic` is present, prepends
     `<|topic|> <topic>\\n` before `<|haiku|>\\n` so the SLM learns both
