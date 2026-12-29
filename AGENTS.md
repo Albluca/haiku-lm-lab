@@ -19,13 +19,18 @@ haiku-lm-lab/
 │   ├── data.py                     # Loaders, profanity/noise filters, dedup, splits
 │   ├── rewards.py                  # Verifiable RL reward functions for TRL GRPO
 │   ├── eval.py                     # Unified evaluation harness & telemetry
-│   ├── models_keras.py             # ~6.4M decoder-only SLM in Keras 3 (JAX/Torch)
-│   └── models_torch.py             # ~6.4M decoder-only SLM in native PyTorch + KV-cache
+│   ├── models_keras.py             # ~6.59M Dense Transformer SLM in Keras 3 (JAX/Torch)
+│   ├── models_mamba_keras.py       # ~6.31M Selective SSM (Mamba) SLM in Keras 3
+│   ├── models_moe_keras.py         # ~6.61M active / 19.29M Sparse MoE SLM in Keras 3
+│   └── models_torch.py             # ~6.59M Dense Transformer SLM in PyTorch + KV-cache
 ├── notebooks/                      # Self-contained Google Colab notebooks (DRY)
+│   ├── 00_prepare_data.ipynb
 │   ├── 01_haiku_slm_keras3.ipynb
 │   ├── 02_haiku_slm_pytorch.ipynb
 │   ├── 03_gemma_lora_kerashub.ipynb
-│   └── 04_llm_qlora_grpo_unsloth.ipynb
+│   ├── 04_llm_qlora_grpo_unsloth.ipynb
+│   ├── 05_haiku_slm_mamba_keras3.ipynb
+│   └── 06_haiku_slm_moe_keras3.ipynb
 ├── app/
 │   └── demo.py                     # Gradio UI with live per-line syllable verifier
 ├── scripts/
@@ -36,6 +41,7 @@ haiku-lm-lab/
     ├── test_rewards.py
     ├── test_eval.py
     ├── test_models.py
+    ├── test_alt_models_keras.py
     └── test_demo.py
 ```
 
