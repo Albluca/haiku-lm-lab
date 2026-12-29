@@ -103,3 +103,35 @@ def test_keras_slm_param_count_and_forward_parity():
     x = np.random.default_rng(42).integers(0, cfg.vocab_size, size=(2, 16), dtype=np.int32)
     logits = keras.ops.convert_to_numpy(model(x, training=False))
     assert logits.shape == (2, 16, cfg.vocab_size)
+
+
+def test_keras_generate_static_jit_parity_and_fresh_weights():
+    os.environ.setdefault("KERAS_BACKEND", "jax")
+    keras = pytest.importorskip("keras")
+    import numpy as np
+
+    from haiku_lab.models_keras import SLMConfig, build_keras_slm, generate_keras
+
+    cfg = SLMConfig(vocab_size=64, seq_len=24, d_model=32, n_layers=2, n_heads=4, n_kv_heads=2, ffn_hidden=64, dropout=0.0)
+    model = build_keras_slm(cfg)
+
+    def _eager_greedy(prompt_ids: list[int], max_new: int) -> list[int]:
+        toks = list(prompt_ids)
+        for _ in range(max_new):
+            window = toks[-cfg.seq_len :]
+            x = np.asarray([window], dtype=np.int32)
+            logits = keras.ops.convert_to_numpy(model(x, training=False))[0, -1]
+            toks.append(int(np.argmax(logits)))
+        return toks
+
+    prompt = [1, 5, 12, 7]
+    assert generate_keras(model, prompt, max_new_tokens=10, temperature=0.0) == _eager_greedy(prompt, 10)
+
+    # Mutate embedding weights and verify cached JIT function picks up fresh values.
+    emb = model.token_emb.embeddings
+    arr = keras.ops.convert_to_numpy(emb).copy()
+    rng = np.random.default_rng(99)
+    arr += rng.normal(0.0, 0.25, size=arr.shape).astype(arr.dtype)
+    emb.assign(arr)
+
+    assert generate_keras(model, prompt, max_new_tokens=10, temperature=0.0) == _eager_greedy(prompt, 10)

@@ -312,7 +312,7 @@ def count_parameters(model: keras.Model) -> int:
 
 
 def generate_keras(
-    model: HaikuSLMKeras,
+    model: keras.Model,
     prompt_ids: list[int],
     *,
     max_new_tokens: int = 40,
@@ -321,19 +321,68 @@ def generate_keras(
     top_k: int = 40,
     seed: int = 42,
 ) -> list[int]:
-    """Simple autoregressive decoding loop using NumPy sampling (backend-agnostic).
+    """Autoregressive decoding loop with static-shape padding & JAX JIT caching.
 
-    Note: Notebook 02 benchmarks KV-cache acceleration in native PyTorch; this
-    Keras loop intentionally stays minimal so it runs identically on JAX & Torch.
+    Why static-shape padding matters:
+        Passing a growing sequence length `(1, t)` into an unjitted Keras/JAX
+        model forces XLA to recompile a new graph for every length `1..seq_len`
+        (~814s / 4.9 tok/s for 200 haikus on L4). Right-padding every step to
+        fixed `(1, max_ctx)` and calling a cached `@jax.jit` wrapper around
+        `model.stateless_call` compiles **once** and runs every step cleanly on
+        strictly causal models (`HaikuSLMKeras`, `HaikuMambaKeras`, `HaikuMoEKeras`).
     """
     rng = np.random.default_rng(seed)
     tokens = list(prompt_ids)
-    max_ctx = model.cfg.seq_len
+    max_ctx = int(model.cfg.seq_len)
+    backend = keras.backend.backend()
+
+    x_pad = np.zeros((1, max_ctx), dtype=np.int32)
+
+    if backend == "jax":
+        import jax
+
+        jit_fn = getattr(model, "_haiku_jit_forward", None)
+        if jit_fn is None:
+            def _forward(trainable_vars, non_trainable_vars, x):
+                logits, _ = model.stateless_call(
+                    trainable_vars,
+                    non_trainable_vars,
+                    x,
+                    training=False,
+                )
+                return logits
+
+            jit_fn = jax.jit(_forward)
+            setattr(model, "_haiku_jit_forward", jit_fn)
+
+        # Read fresh weight arrays on every call so `load_weights()` stays exact.
+        trainable_vars = [v.value for v in model.trainable_variables]
+        non_trainable_vars = [v.value for v in model.non_trainable_variables]
+
+        def _next_logits(pos: int) -> np.ndarray:
+            logits = jit_fn(trainable_vars, non_trainable_vars, x_pad)
+            return np.asarray(logits[0, pos], dtype=np.float64)
+
+    elif backend == "torch":
+        import torch
+
+        def _next_logits(pos: int) -> np.ndarray:
+            with torch.no_grad():
+                logits = model(x_pad, training=False)
+                return ops.convert_to_numpy(logits[0, pos]).astype(np.float64)
+
+    else:
+        def _next_logits(pos: int) -> np.ndarray:
+            logits = model(x_pad, training=False)
+            return ops.convert_to_numpy(logits[0, pos]).astype(np.float64)
 
     for _ in range(max_new_tokens):
         window = tokens[-max_ctx:]
-        x = np.asarray([window], dtype=np.int32)
-        logits = ops.convert_to_numpy(model(x, training=False))[0, -1].astype(np.float64)
+        pos = len(window) - 1
+        x_pad[0, : pos + 1] = window
+        if pos + 1 < max_ctx:
+            x_pad[0, pos + 1 :] = 0
+        logits = _next_logits(pos)
 
         if temperature <= 0.0:
             next_id = int(np.argmax(logits))

@@ -105,8 +105,8 @@ Populate these cells directly from the JSON reports written by each notebook (`e
 
 | Architecture / Framework | Active / Total Params | Best Val Loss ↓ | Train Tok/s ↑ | Strict 5-7-5 ↑ | Topic ↑ | Decode Speedup |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| Dense Transformer — Keras 3 (`jax`, NB01) | `6.59M / 6.59M` | `TBD` | `TBD` | `TBD%` | `TBD` | — |
-| Dense Transformer — Keras 3 (`torch`, NB01 bench) | `6.59M / 6.59M` | — | `TBD` | — | — | — |
+| Dense Transformer — Keras 3 (`jax`, NB01) | `6.59M / 6.59M` | `0.7385` | `268.4k (90.8k eff.)` | `92.5%` | `0.620` | — |
+| Dense Transformer — Keras 3 (`torch`, NB01 bench) | `6.59M / 6.59M` | — | `88.6k` | — | — | — |
 | Dense Transformer — Native PyTorch (`torch.compile`, NB02) | `6.59M / 6.59M` | `TBD` | `TBD` | `TBD%` | `TBD` | `TBDx` (KV-cache) |
 | Selective SSM (Mamba-style) — Keras 3 (`jax`, NB03) | `6.31M / 6.31M` | `TBD` | `TBD` | `TBD%` | `TBD` | `TBDx` (`O(1)` state) |
 | Sparse MoE (8×, Top-2) — Keras 3 (`jax`, NB04) | `6.61M / 19.29M` | `TBD` | `TBD` | `TBD%` | `TBD` | — |
