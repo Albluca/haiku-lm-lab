@@ -105,11 +105,15 @@ Populate these cells directly from the JSON reports written by each notebook (`e
 
 | Architecture / Framework | Active / Total Params | Best Val Loss ↓ | Train Tok/s ↑ | Strict 5-7-5 ↑ | Topic ↑ | Decode Speedup |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| Dense Transformer — Keras 3 (`jax`, NB01) | `6.59M / 6.59M` | `0.7385` | `268.4k (90.8k eff.)` | `92.5%` | `0.620` | — |
+| Dense Transformer — Keras 3 (`jax`, NB01) | `6.59M / 6.59M` | `0.7385*` | `268.4k (90.8k eff.)` | `92.5%` | `0.620` | — |
 | Dense Transformer — Keras 3 (`torch`, NB01 bench) | `6.59M / 6.59M` | — | `88.6k` | — | — | — |
-| Dense Transformer — Native PyTorch (`torch.compile`, NB02) | `6.59M / 6.59M` | `TBD` | `TBD` | `TBD%` | `TBD` | `TBDx` (KV-cache) |
+| Dense Transformer — Native PyTorch (`torch.compile`, NB02) | `6.59M / 6.59M` | `1.8409*` | `97.9k (eff.)` | `93.0%` | `0.611` | `1.04x` (KV-cache) |
 | Selective SSM (Mamba-style) — Keras 3 (`jax`, NB03) | `6.31M / 6.31M` | `TBD` | `TBD` | `TBD%` | `TBD` | `TBDx` (`O(1)` state) |
 | Sparse MoE (8×, Top-2) — Keras 3 (`jax`, NB04) | `6.61M / 19.29M` | `TBD` | `TBD` | `TBD%` | `TBD` | — |
+
+> *\*Notes on Table A:*
+> - **Loss averaging:** Keras `sample_weight` averages cross-entropy across all `64` padded positions (`0.7385 × 64/25.5 ≈ 1.85` nats/real-token), matching PyTorch `ignore_index=-100` (`1.8409`) 1:1.
+> - **KV-cache at short context:** For 6.6M params and `T ≤ 64`, L4 is kernel-launch bound so KV-cache yields `1.04×` speedup (`110.0 tok/s`, `207 MB` peak VRAM) with exact greedy token parity verified.
 
 ### B. LLM Fine-Tuning & RL Alignment (200 Unseen Prompts)
 
