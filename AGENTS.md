@@ -22,6 +22,7 @@ haiku-lm-lab/
 │   ├── data.py                     # Loaders, profanity/noise filters, dedup, multi-view
 │   ├── rewards.py                  # Verifiable RL reward functions for TRL GRPO
 │   ├── eval.py                     # Unified evaluation harness & telemetry
+│   ├── run_io.py                   # Disconnect-resilient state, RunLogger, ckpt/resume
 │   ├── models_keras.py             # ~6.59M Dense Transformer SLM in Keras 3 (JAX/Torch)
 │   ├── models_mamba_keras.py       # ~6.31M Selective SSM (Mamba) SLM in Keras 3
 │   ├── models_moe_keras.py         # ~6.61M active / 19.29M Sparse MoE SLM in Keras 3
@@ -44,6 +45,7 @@ haiku-lm-lab/
     ├── test_data.py
     ├── test_rewards.py
     ├── test_eval.py
+    ├── test_run_io.py
     ├── test_models.py
     ├── test_alt_models_keras.py
     └── test_demo.py
@@ -75,15 +77,21 @@ notebook cell.
 
 Every notebook in `notebooks/` MUST follow these guardrails:
 
-1. **Top `CONFIG` dictionary with `SMOKE_TEST = True` default** — runs a tiny
-   subset and ~10 steps so users verify execution on CPU/T4 before spending
-   L4/A100 compute units.
-2. **`bfloat16` mixed precision** on L4/A100 (`mixed_bfloat16` in Keras 3,
+1. **Top `CONFIG` dictionary with `SMOKE_TEST` and `RESUME_MODE = "auto"`** —
+   `"auto"` resumes from the latest checkpoint and skips completed stages whose
+   artifacts exist on Drive; `"fresh"` wipes persisted state and restarts cleanly.
+2. **Quiet cells + external Drive files (`run_io.RunLogger`)** — print only 1–3
+   status lines + file paths per cell (`verbose=0` on `fit()`, quiet TRL logs).
+   Write full logs, epoch/step history, samples, and summaries to Drive:
+   `logs/run.log`, `training_state.json`, `history.jsonl`, `samples.md`,
+   `samples.jsonl`, and `summary.md`. Do **NOT** upload raw logs or Markdown
+   summaries to Hugging Face Hub (Drive only).
+3. **`bfloat16` mixed precision** on L4/A100 (`mixed_bfloat16` in Keras 3,
    `torch.amp.autocast("cuda", dtype=torch.bfloat16)` in PyTorch).
-3. **Pinned major library versions** in the install cell to reduce Colab breakage.
-4. **Checkpoint saving & resuming** via Google Drive (`/content/drive/MyDrive/haiku-lm-lab`)
-   or Hugging Face Hub so preempted sessions never lose training progress.
-5. **Auto-disconnect final cell** (gated by an explicit boolean flag):
+4. **Pinned major library versions** in the install cell to reduce Colab breakage.
+5. **Checkpoint saving & resuming** via Google Drive (`/content/drive/MyDrive/haiku-lm-lab`)
+   with full optimizer/epoch/step state so disconnected sessions never lose progress.
+6. **Auto-disconnect final cell** (gated by an explicit boolean flag):
    `from google.colab import runtime; runtime.unassign()`.
 
 ## 5. Commenting & Code Quality

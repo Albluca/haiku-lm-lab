@@ -147,3 +147,31 @@ def test_moe_aux_loss_only_during_training_and_routing_stats():
     for entry in stats:
         assert abs(sum(entry["load_fractions"]) - 1.0) < 1e-3
         assert 0.0 <= entry["normalized_entropy"] <= 1.0001
+
+
+def test_mamba_training_step_updates_ssm_params():
+    """Ensure JAX gradient-checkpointed `ops.scan` trains cleanly and updates `A_log` & `D`."""
+    keras.utils.set_random_seed(21)
+    cfg = MambaConfig(
+        vocab_size=64, seq_len=12, d_model=32, n_layers=2,
+        expand=2, d_state=8, d_conv=4, dt_rank=8, dropout=0.0,
+    )
+    model = build_mamba_keras(cfg)
+    a_before = np.asarray(keras.ops.convert_to_numpy(model.blocks[0].ssm.A_log)).copy()
+    d_before = np.asarray(keras.ops.convert_to_numpy(model.blocks[0].ssm.D)).copy()
+
+    rng = np.random.default_rng(21)
+    x = rng.integers(0, cfg.vocab_size, size=(4, cfg.seq_len), dtype=np.int32)
+    y = rng.integers(0, cfg.vocab_size, size=(4, cfg.seq_len), dtype=np.int32)
+
+    opt = keras.optimizers.AdamW(learning_rate=1e-2, weight_decay=0.0)
+    model.compile(optimizer=opt, loss=keras.losses.SparseCategoricalCrossentropy(from_logits=True))
+    hist = model.fit(x, y, batch_size=2, epochs=1, verbose=0)
+    loss_val = float(hist.history["loss"][-1])
+    assert np.isfinite(loss_val)
+
+    a_after = np.asarray(keras.ops.convert_to_numpy(model.blocks[0].ssm.A_log))
+    d_after = np.asarray(keras.ops.convert_to_numpy(model.blocks[0].ssm.D))
+    assert not np.array_equal(a_before, a_after), "A_log did not receive gradients!"
+    assert not np.array_equal(d_before, d_after), "D did not receive gradients!"
+

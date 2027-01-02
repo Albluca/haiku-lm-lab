@@ -13,7 +13,7 @@ Standard **Byte-Pair Encoding (BPE)** subword tokenizers slice English words by 
 0. **Notebook 00 — Prepare Data, 100-Theme Tagging & Shared Tokenizer (L4 / CPU):** One-time download, profanity/noise filtering, deduplication, zero-leakage 90/5/5 splitting, **semantic multi-theme tagging** via `BAAI/bge-base-en-v1.5` (with automatic CPU lexical+IDF fallback; full guide: [`docs/themes_taxonomy.md`](docs/themes_taxonomy.md)), shared 4,096-token BPE tokenizer caching, and public HF Hub dataset publishing (`Albluca/haiku-multitheme`).
 1. **Notebook 01 — Keras 3 Dense Transformer SLM (~6.59M):** Custom BPE tokenizer (`vocab_size=4096`, `seq_len=64`) + dynamic per-epoch multi-view sampling + controlled **JAX vs. PyTorch backend throughput benchmark** on Colab L4 (`bfloat16`).
 2. **Notebook 02 — Native PyTorch Dense Transformer SLM (~6.59M):** Architectural twin (`RoPE`, `RMSNorm`, `SwiGLU`, `GQA`, `SDPA`) with `torch.compile`, dynamic per-epoch multi-view sampling, gradient accumulation, and **KV-cache vs. uncached latency benchmark**.
-3. **Notebook 03 — Keras 3 Selective SSM (`Mamba`-style) SLM (~6.31M):** Attention-free linear-time architecture (`DepthwiseConv1D` + memory-safe `ops.scan` recurrence + `O(1)` constant-memory recurrent decoding) benchmarked head-to-head against NB01/NB02 on the exact same `v3-multitheme` split.
+3. **Notebook 03 — Keras 3 Selective SSM (`Mamba`-style) SLM (~6.31M):** Attention-free linear-time architecture (`DepthwiseConv1D` + JAX gradient-checkpointed `ops.scan` recurrence: `13.38 GiB → ~6.98 GiB` at `bs=128` / `~3.49 GiB` at `bs=64` in `float32`, auto-capped on `< 18 GB` pre-Ampere GPUs like T4 + `O(1)` recurrent decoding) benchmarked head-to-head against NB01/NB02 on the exact same `v3-multitheme` split.
 4. **Notebook 04 — Keras 3 Sparse MoE Transformer SLM (~6.61M active / ~19.29M total):** Identical GQA+RoPE attention to NB01, swapping the dense FFN for **8 SwiGLU experts with Top-2 routing**, Switch auxiliary load-balancing loss, and per-layer routing entropy analysis.
 5. **Notebook 05 — KerasHub Gemma 3 LoRA:** Fine-tune `google/gemma-3-1b-it` (configurable to `4b-it`) with JAX backend and `backbone.enable_lora(rank=16)` on strictly verified 5-7-5 multi-theme pairs.
 6. **Notebook 06 — Unsloth + HF TRL (`SFT → GRPO`, optional `DPO`):** Align `Gemma 3 (4B)` via 4-bit NF4 QLoRA (or `Qwen 3.5 (4B/9B)` via 16-bit LoRA — see compatibility note below) using 5 verifiable RL rewards from `src/haiku_lab/rewards.py` (including 3-line-gated semantic topic adherence), then export **4-bit GGUF (`q4_k_m`)**.
@@ -37,6 +37,7 @@ flowchart LR
         DA["data.py\nfilter, audit, multi-view,\ndedup, Drive caching"]
         R["rewards.py\n5 GRPO verifiable rewards"]
         E["eval.py\n5-7-5, MAE, Topic, rep,\nforgetting, telemetry"]
+        IO["run_io.py\nRunLogger, resume state,\nfull-state ckpts"]
         MK["models_keras.py\nDense Transformer (~6.59M)"]
         MT["models_torch.py\nPyTorch Twin + KV-cache"]
         MM["models_mamba_keras.py\nSelective SSM / Mamba (~6.31M)"]
@@ -154,6 +155,22 @@ Populate these cells directly from the JSON reports written by each notebook (`e
 - **Held-out Evaluation (200 unseen prompts):** `davanstrien/haiku_prompts` (`instructions` column), kept strictly disjoint from GRPO training prompts.
 - **Optional DPO Comparison (NB06):** `davanstrien/haiku_dpo`, re-audited with `haiku_lab.syllables.validate_haiku` so every `chosen` haiku is strictly 5-7-5.
 - **Published Dataset Artifact:** [`Albluca/haiku-multitheme`](https://huggingface.co/datasets/Albluca/haiku-multitheme) (published automatically from NB00 when `HF_PUSH=True` and `SMOKE_TEST=False`).
+
+---
+
+## Disconnect-Resilient Checkpointing & External Drive Logging
+
+All seven notebooks share [`src/haiku_lab/run_io.py`](src/haiku_lab/run_io.py) to survive Colab tab disconnects and runtime preemptions cleanly:
+
+- **`RESUME_MODE = "auto"` (default):** Resumes from the latest saved epoch/step checkpoint (including full `AdamW` optimizer state in Keras 3 and `global_step` cosine LR state in PyTorch) and skips already-completed stages whose required artifacts exist on Drive. Set `RESUME_MODE = "fresh"` to wipe state and restart cleanly.
+- **Quiet cells + external Drive files (`RUN_DIR`):** Cells print only 1–3 concise status lines plus Drive paths (`verbose=0` on `fit()`, quiet TRL logs). Full outputs are flushed continuously to Google Drive:
+  - `logs/run.log` — timestamped, append-only execution log
+  - `training_state.json` — atomic epoch/step counters and completed-stage registry
+  - `history.jsonl` — per-epoch/step metric records
+  - `samples.md` & `samples.jsonl` — full generated haikus with per-line syllable checks
+  - `summary.md` — concise run summary, comparison tables, and artifact paths
+- **NB03 Mamba memory guard:** `SelectiveSSM.call` wraps `ops.scan` with `jax.checkpoint` (`nothing_saveable`) during JAX training (`13.38 GiB → ~6.98 GiB` at `bs=128`, `~3.49 GiB` at `bs=64` in `float32`) and auto-caps `BATCH_SIZE` to `64` on `< 18 GB` pre-Ampere GPUs (e.g., T4).
+- **HF Hub hygiene:** Raw logs, `history.jsonl`, `samples.*`, `summary.md`, and `latest_optimizer.npz` stay on Drive only; optional Hugging Face Hub uploads include only model weights, configs, tokenizer, benchmark JSON, and eval JSON.
 
 ---
 
